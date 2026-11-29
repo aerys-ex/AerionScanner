@@ -1,0 +1,5 @@
+AerionScanner_Results/
+extra_roots.txt
+*.zip
+*.log
+*.gz
