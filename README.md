@@ -48,3 +48,7 @@ Extra launcher folder? Create `extra_roots.txt` next to the script and put one p
 ## License
 
 MIT. See `LICENSE`.
+
+## Credits
+
+Made by Agio12 (ex.aerys) and Nice_EX (nice_ex.)
