@@ -1,57 +1,176 @@
-# AerionScanner - read-only Minecraft log collector + keyword scanner for screenshares.
+# AerionScanner v1.1 - read-only Minecraft log collector + keyword scanner for screenshares.
 # It only COPIES logs next to this script and writes a local report. Nothing is uploaded.
+# Optional: run with -Quick to skip the slower search for portable/custom launcher folders.
+
+param([switch]$Quick)
 
 $ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference    = 'SilentlyContinue'
 
 $out     = Join-Path $PSScriptRoot 'AerionScanner_Results'
 $logsOut = Join-Path $out 'logs'
+if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force $logsOut | Out-Null
 
-# ---- Where to look (add your own paths, one per line, in extra_roots.txt) ----
-$roots = @(
-  "$env:APPDATA\.minecraft",
-  "$env:APPDATA\PrismLauncher",
-  "$env:APPDATA\ModrinthApp\profiles",
-  "$env:USERPROFILE\curseforge\minecraft",
-  "$env:USERPROFILE\.lunarclient"
+$ad = $env:APPDATA
+$la = $env:LOCALAPPDATA
+$up = $env:USERPROFILE
+$recentCount = 10
+
+# ======================================================================
+#  1. WHERE TO LOOK
+# ======================================================================
+# Launchers / clients we know about (name, folder). Folders that exist are listed in the
+# report and scanned for logs. Paths can vary by version, missing ones are simply skipped.
+$launcherList = @(
+  @('Vanilla / TLauncher / SKLauncher / most cracked launchers', "$ad\.minecraft"),
+  @('TLauncher',                    "$ad\.tlauncher"),
+  @('TLauncher (user folder)',      "$up\.tlauncher"),
+  @('SKLauncher',                   "$ad\.sklauncher"),
+  @('Lunar Client',                 "$up\.lunarclient"),
+  @('Badlion Client',               "$ad\BadlionClient"),
+  @('Feather Client',               "$ad\.feather"),
+  @('Prism Launcher',               "$ad\PrismLauncher"),
+  @('PolyMC',                       "$ad\PolyMC"),
+  @('MultiMC',                      "$ad\MultiMC"),
+  @('Modrinth App',                 "$ad\ModrinthApp\profiles"),
+  @('Modrinth App (old)',           "$ad\com.modrinth.theseus\profiles"),
+  @('CurseForge',                   "$up\curseforge\minecraft"),
+  @('CurseForge (Documents)',       "$up\Documents\curseforge\minecraft"),
+  @('GDLauncher',                   "$ad\gdlauncher_next"),
+  @('GDLauncher (old)',             "$ad\gdlauncher"),
+  @('ATLauncher',                   "$ad\ATLauncher"),
+  @('ATLauncher (user folder)',     "$up\ATLauncher"),
+  @('Technic Launcher',             "$ad\.technic"),
+  @('FTB App',                      "$la\.ftba"),
+  @('FTB App (user folder)',        "$up\.ftba"),
+  @('Hello Minecraft! Launcher',    "$up\.hmcl")
 )
+
+$roots = @()
+foreach ($l in $launcherList) { $roots += $l[1] }
+
+# extra_roots.txt: one path per line. Environment variables like %APPDATA% work. Lines starting with # are ignored.
 $extra = Join-Path $PSScriptRoot 'extra_roots.txt'
-if (Test-Path $extra) { $roots += Get-Content $extra | Where-Object { $_.Trim() } }
-
-# ---- Keywords to flag (a hit is a lead, NOT proof) ----
-$keywords = @(
-  'meteor client','meteorclient','wurst','aristois','liquidbounce','bleachhack','salhack',
-  'thunderhack','rusherhack','novoline','killaura','kill aura','autoclick','autoclicker',
-  'auto clicker','xray','x-ray','baritone','nodus','konas','phobos','doomsday','vape',
-  'inertia client','tenacity','astolfo','exhibition','azura','aimbot','triggerbot',
-  'scaffold','nofall','reach hack','fastclient','fast client','dreamclient','slinky'
-)
-$pattern = '(?i)(' + (($keywords | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'
-
-# ---- Find log folders ----
-$logDirs = foreach ($r in $roots) {
-  if (Test-Path $r) {
-    Get-ChildItem $r -Directory -Recurse -Depth 6 -Filter logs -ErrorAction SilentlyContinue
+if (Test-Path $extra) {
+  foreach ($line in Get-Content $extra) {
+    $t = $line.Trim().Trim('"')
+    if ($t -and -not $t.StartsWith('#')) { $roots += [Environment]::ExpandEnvironmentVariables($t) }
   }
 }
-$logs = foreach ($d in $logDirs) {
-  Get-ChildItem $d.FullName -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Extension -in '.log', '.gz' } |
-    ForEach-Object { $_ | Add-Member -NotePropertyName Instance -NotePropertyValue (Split-Path $d.FullName -Parent | Split-Path -Leaf) -PassThru }
+
+# Search for portable / custom launcher folders (MultiMC, ATLauncher, HMCL, PCL, USB drives...)
+$discovered = @()
+if (-not $Quick) {
+  Write-Host 'Searching for portable / custom launcher folders (use -Quick to skip)...'
+  $folderNames = @('.minecraft','instances','MultiMC','PolyMC','PrismLauncher','ATLauncher','GDLauncher','TLauncher','.tlauncher','HMCL','.hmcl','PCL')
+  $skip = @('Windows','$Recycle.Bin','System Volume Information','Program Files','Program Files (x86)','ProgramData','Users','Recovery','PerfLogs','$WinREAgent')
+  $bases = @()
+  foreach ($sub in 'Desktop','Downloads','Documents','Games') { $bases += "$up\$sub" }
+  if ($env:OneDrive) { foreach ($sub in 'Desktop','Downloads','Documents') { $bases += "$($env:OneDrive)\$sub" } }
+  foreach ($b in $bases) {
+    if (Test-Path $b) {
+      $discovered += Get-ChildItem -LiteralPath $b -Directory -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+        Where-Object { $folderNames -contains $_.Name } | ForEach-Object { $_.FullName }
+    }
+  }
+  foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+    if (($drive.DriveType -eq 'Fixed' -or $drive.DriveType -eq 'Removable') -and $drive.IsReady) {
+      $root = $drive.RootDirectory.FullName
+      $top = Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue
+      foreach ($t in $top) {
+        if ($skip -contains $t.Name) { continue }
+        if ($folderNames -contains $t.Name) { $discovered += $t.FullName }
+        $discovered += Get-ChildItem -LiteralPath $t.FullName -Directory -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+          Where-Object { $folderNames -contains $_.Name } | ForEach-Object { $_.FullName }
+      }
+    }
+  }
+  $roots += $discovered
 }
 
-$recent = $logs | Sort-Object LastWriteTime -Descending | Select-Object -First 10
-$latest = $logs | Where-Object { $_.Name -eq 'latest.log' }
-$picked = @($recent) + @($latest) | Sort-Object FullName -Unique
+$roots = @($roots | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique | Where-Object { Test-Path -LiteralPath $_ })
 
-# ---- Copy ----
-$copied = @()
-$i = 0
-foreach ($f in $picked) {
-  $i++
-  $dest = Join-Path $logsOut ("{0}-{1}-{2}" -f $i, $f.Instance, $f.Name)
-  Copy-Item $f.FullName $dest
-  $copied += [pscustomobject]@{ Path = $dest; Name = (Split-Path $dest -Leaf); Source = $f.FullName; Time = $f.LastWriteTime; Ext = $f.Extension }
+# ======================================================================
+#  2. WHAT TO FLAG (a hit is a lead, NOT proof)
+# ======================================================================
+# Distinctive client names. Matched anywhere a name starts (so "wurst" also hits "wurst-client-7.jar").
+$clientNames = @(
+  # open source / free clients
+  'meteor client','meteorclient','meteor-client','meteor_client','wurst','liquidbounce','liquid bounce','fdpclient','fdp client',
+  'bleachhack','bleach hack','salhack','sal hack','thunderhack','thunder hack','rusherhack','rusher hack','aristois','nodus',
+  'konas','phobos','3arthh4ck','earthhack','gamesense','kamiblue','kami blue','forgehax','huzuni','seppuku','trollhack',
+  'xulu','baritone','bananaplus','banana plus','skillclient','skill client','novoline','astolfo','doomsday',
+  # paid / pvp / ghost clients
+  'pandaware','dortware','ravenb','raven b+','slinky','fastclient','fast client','dreamclient',
+  # russian-scene clients
+  'nursultan','wexside','akrien','deadcode',
+  # bedrock
+  'horion','nitr0',
+  # generic wording and cheat sites
+  'ghost client','ghostclient','cheat client','cheatclient','hacked client','hackedclient','hack client','hackclient',
+  'vape.gg','wurstclient.net','meteorclient.com','liquidbounce.net','rusherhack.org','unknowncheats','mpgh.net'
+)
+# Names that are also normal words: only flagged as "<name> client", "<name>-client" or a file like "<name>-5.2.jar"
+$ambiguousNames = @(
+  'future','impact','rise','sigma','moon','drip','remix','flux','entropy','raven','intent','azura','exhibition','tenacity',
+  'inertia','zeroday','whiteout','adjust','dream','opai','myau','hanabi','wolfram','ares','ethereal','jigsaw','augustus',
+  'celestial','expensive','cosmos','pyro','orion','prestige','osiris','vape','nightx','zephyr','coffee','excellent'
+)
+$specialNames = @('vape[\s_\-]?v[0-9]','vape[\s_\-]?lite')
+# Cheat module names. Must stand alone as a word, so "scaffold" will not hit "scaffolding".
+$moduleTerms = @(
+  'killaura','kill aura','aimbot','aim bot','aimassist','aim assist','triggerbot','trigger bot','autoclicker','auto clicker',
+  'autoclick','auto click','crystalaura','crystal aura','autocrystal','auto crystal','anchoraura','anchor aura','autototem',
+  'auto totem','nofall','no fall','noslow','no slow','antiknockback','anti knockback','antikb','anti kb','bhop','bunnyhop',
+  'bunny hop','speedhack','speed hack','flyhack','fly hack','scaffold','scaffoldwalk','scaffold walk','cheststealer',
+  'chest stealer','antibot','anti bot','autoarmor','auto armor','reach hack','reachhack','wallhack','wall hack',
+  'xray','x-ray','freecam','cheat engine'
+)
+# Exploit indicators
+$exploitTerms = @('jndi:','log4shell','crash exploit','crasher','bookban','nbt crash','packet exploit')
+
+# "<name> client" or "<name>-5.2.jar" style file names for the ambiguous names
+$cPart = (@($clientNames | ForEach-Object { [regex]::Escape($_) }) +
+          @($ambiguousNames | ForEach-Object { [regex]::Escape($_) + '[\s_\-.]?client' }) +
+          @($ambiguousNames | ForEach-Object { [regex]::Escape($_) + '[\s_\-]?v?[0-9][0-9.a-z_\-]*\.(?:jar|exe|zip|dll)' }) +
+          $specialNames) -join '|'
+$mPart = ($moduleTerms | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$ePart = ($exploitTerms | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$pattern = "(?i)((?<![a-z])(?:$cPart)|(?<![a-z])(?:$mPart)(?![a-z])|(?<![a-z])(?:$ePart))"
+$rx = New-Object System.Text.RegularExpressions.Regex($pattern, 'Compiled')
+$keywordTotal = $clientNames.Count + $ambiguousNames.Count + $specialNames.Count + $moduleTerms.Count + $exploitTerms.Count
+
+function Test-Hit([string]$s) {
+  if (-not $s) { return $null }
+  $m = $rx.Match($s)
+  if ($m.Success) { return $m.Groups[1].Value }
+  return $null
+}
+
+# ======================================================================
+#  3. HELPERS
+# ======================================================================
+function Get-Label($logsDir) {
+  $p = Split-Path $logsDir -Parent
+  $leaf = Split-Path $p -Leaf
+  if ($leaf -eq '.minecraft' -or $leaf -eq 'minecraft') {
+    $pp = Split-Path (Split-Path $p -Parent) -Leaf
+    if ($pp -and $pp -ne 'Roaming' -and $pp -ne $env:USERNAME) { $leaf = "$pp-$leaf" }
+  }
+  return ($leaf -replace '[\\/:*?"<>|]', '_')
+}
+
+function Copy-Safe($src, $dest, $time) {
+  try { Copy-Item -LiteralPath $src -Destination $dest -ErrorAction Stop; return $true } catch {}
+  # file is probably open in the running game: read it with a shared lock instead
+  try {
+    $in = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $o  = [IO.File]::Create($dest)
+    $in.CopyTo($o); $o.Close(); $in.Close()
+    (Get-Item -LiteralPath $dest).LastWriteTime = $time
+    return $true
+  } catch { return $false }
 }
 
 function Get-LogLines($path, $ext) {
@@ -64,74 +183,227 @@ function Get-LogLines($path, $ext) {
       return ($text -split "`r?`n")
     } catch { return @() }
   }
-  return (Get-Content $path -Encoding UTF8 -ErrorAction SilentlyContinue)
+  return (Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction SilentlyContinue)
 }
 
-# ---- Report ----
-$rep = New-Object System.Collections.Generic.List[string]
-$rep.Add("AerionScanner report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-$rep.Add("A keyword hit is a LEAD, not proof. Chat lines are other people talking, check them by hand.")
-$rep.Add("")
-$rep.Add("== Files copied: $($copied.Count) ==")
-foreach ($c in $copied) { $rep.Add("  $($c.Name)   (modified $($c.Time))") }
-$rep.Add("")
+# ======================================================================
+#  4. COLLECT LOGS
+# ======================================================================
+Write-Host 'Collecting logs...'
+$logDirs = @(foreach ($r in $roots) {
+  Get-ChildItem -LiteralPath $r -Directory -Recurse -Depth 6 -Filter logs -ErrorAction SilentlyContinue
+}) | Sort-Object FullName -Unique
 
-$totalHits = 0
-$rep.Add("== Keyword hits ==")
+$logs = @(foreach ($d in $logDirs) {
+  $label = Get-Label $d.FullName
+  Get-ChildItem -LiteralPath $d.FullName -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.gz' } |
+    ForEach-Object { $_ | Add-Member -NotePropertyName Instance -NotePropertyValue $label -PassThru }
+}) | Sort-Object FullName -Unique
+
+$recent = $logs | Sort-Object LastWriteTime -Descending | Select-Object -First $recentCount
+$latest = $logs | Where-Object { $_.Name -eq 'latest.log' }
+$picked = @(@($recent) + @($latest) | Sort-Object FullName -Unique)
+
+$copied = @()
+$failed = @()
+$i = 0
+foreach ($f in $picked) {
+  $i++
+  $name = ('{0}-{1}-{2}' -f $i, $f.Instance, $f.Name) -replace '[\\/:*?"<>|]', '_'
+  $dest = Join-Path $logsOut $name
+  if (Copy-Safe $f.FullName $dest $f.LastWriteTime) {
+    $copied += [pscustomobject]@{ Path = $dest; Name = $name; Source = $f.FullName; Time = $f.LastWriteTime; Ext = $f.Extension }
+  } else { $failed += $f.FullName }
+}
+
+# ======================================================================
+#  5. SCAN
+# ======================================================================
+Write-Host 'Scanning...'
+$kwCounts = @{}
+$logHits = 0; $chatHits = 0
+$secHits = New-Object System.Collections.Generic.List[string]
 foreach ($c in $copied) {
   $lines = Get-LogLines $c.Path $c.Ext
-  $n = 0; $shown = 0
+  $n = 0; $shown = 0; $fileHits = 0
   foreach ($line in $lines) {
     $n++
-    if ($line -match $pattern) {
-      $totalHits++
+    $k = Test-Hit $line
+    if ($k) {
+      $fileHits++
+      $isChat = $line -match '\[CHAT\]'
+      if ($isChat) { $chatHits++ } else { $logHits++ }
+      $key = $k.ToLower()
+      if ($kwCounts.ContainsKey($key)) { $kwCounts[$key]++ } else { $kwCounts[$key] = 1 }
       if ($shown -lt 50) {
         $shown++
-        $tag = if ($line -match '\[CHAT\]') { 'CHAT' } else { 'LOG ' }
+        $tag = if ($isChat) { 'CHAT' } else { 'LOG ' }
         $txt = $line.Trim(); if ($txt.Length -gt 220) { $txt = $txt.Substring(0, 220) + '...' }
-        $rep.Add("  [$tag] $($c.Name):$n  $txt")
+        $secHits.Add("  [$tag] $($c.Name):$n  (match: $k)  $txt")
       }
     }
   }
+  if ($fileHits -gt $shown) { $secHits.Add("  ... $($fileHits - $shown) more hits in $($c.Name) not shown") }
 }
-if ($totalHits -eq 0) { $rep.Add("  none found") }
-$rep.Add("")
+if ($secHits.Count -eq 0) { $secHits.Add('  none found') }
 
-$rep.Add("== Loaded mods (from logs that list them) ==")
+# loaded mods (Fabric/Quilt style lists in logs)
+$secMods = New-Object System.Collections.Generic.List[string]
+$flaggedMods = 0
 foreach ($c in $copied) {
   if ($c.Ext -ne '.log') { continue }
   $lines = Get-LogLines $c.Path $c.Ext
-  $mods = $lines | Where-Object { $_ -match '^\t- (.+)$' } | ForEach-Object { ($_ -replace '^\t- ', '').Trim() }
-  if ($mods) {
-    $rep.Add("  -- $($c.Name) ($(@($mods).Count) mods)")
+  $mods = @($lines | Where-Object { $_ -match '^\t- (.+)$' } | ForEach-Object { ($_ -replace '^\t- ', '').Trim() })
+  if ($mods.Count -gt 0) {
+    $secMods.Add("  -- $($c.Name) ($($mods.Count) mods)")
     foreach ($m in $mods) {
-      $flag = if ($m -match $pattern) { '  <-- FLAGGED' } else { '' }
-      $rep.Add("     $m$flag")
+      $k = Test-Hit $m
+      if ($k) { $flaggedMods++; $secMods.Add("     $m  <-- FLAGGED ($k)") } else { $secMods.Add("     $m") }
     }
   }
 }
-$rep.Add("")
 
-$rep.Add("== Jar files in mods folders ==")
-$seen = @{}
+# jar files in mods folders + installed versions
+$secJars = New-Object System.Collections.Generic.List[string]
+$secVers = New-Object System.Collections.Generic.List[string]
+$flaggedJars = 0; $flaggedVers = 0
+$seenMods = @{}; $seenVers = @{}
 foreach ($d in $logDirs) {
-  $modsDir = Join-Path (Split-Path $d.FullName -Parent) 'mods'
-  if ((Test-Path $modsDir) -and -not $seen[$modsDir]) {
-    $seen[$modsDir] = $true
-    $rep.Add("  -- $modsDir")
-    Get-ChildItem $modsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
-      $flag = if ($_.Name -match $pattern) { '  <-- FLAGGED' } else { '' }
-      $rep.Add("     $($_.Name)  ($($_.LastWriteTime))$flag")
+  $base = Split-Path $d.FullName -Parent
+  $modsDir = Join-Path $base 'mods'
+  if ((Test-Path -LiteralPath $modsDir) -and -not $seenMods[$modsDir]) {
+    $seenMods[$modsDir] = $true
+    $secJars.Add("  -- $modsDir")
+    Get-ChildItem -LiteralPath $modsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+      $k = Test-Hit $_.Name
+      if ($k) { $flaggedJars++; $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))  <-- FLAGGED ($k)") }
+      else    { $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))") }
     }
   }
+  $verDir = Join-Path $base 'versions'
+  if ((Test-Path -LiteralPath $verDir) -and -not $seenVers[$verDir]) {
+    $seenVers[$verDir] = $true
+    $secVers.Add("  -- $verDir")
+    Get-ChildItem -LiteralPath $verDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+      $k = Test-Hit $_.Name
+      if ($k) { $flaggedVers++; $secVers.Add("     $($_.Name)  <-- FLAGGED ($k)") } else { $secVers.Add("     $($_.Name)") }
+    }
+  }
+}
+if ($secJars.Count -eq 0) { $secJars.Add('  no mods folders found') }
+if ($secVers.Count -eq 0) { $secVers.Add('  no versions folders found') }
+
+# cheat-looking files and folders on the PC (names only, nothing is opened or copied)
+$nameHits = New-Object System.Collections.Generic.List[string]
+function Add-NameHits($items) {
+  foreach ($it in $items) {
+    $k = Test-Hit $it.Name
+    if ($k) { $nameHits.Add("  $($it.FullName)  (match: $k, modified $($it.LastWriteTime))") }
+  }
+}
+foreach ($p in @($ad, $la, $up)) { if ($p) { Add-NameHits (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue) } }
+foreach ($r in $roots) {
+  foreach ($it in (Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue)) {
+    $k = Test-Hit $it.Name
+    if (-not $k -and $it.PSIsContainer -and ($ambiguousNames -contains $it.Name)) { $k = "folder named '$($it.Name)'" }
+    if ($k) { $nameHits.Add("  $($it.FullName)  (match: $k, modified $($it.LastWriteTime))") }
+  }
+}
+$places = @("$up\Desktop", "$up\Downloads", "$up\Documents")
+if ($env:OneDrive) { $places += "$($env:OneDrive)\Desktop"; $places += "$($env:OneDrive)\Downloads"; $places += "$($env:OneDrive)\Documents" }
+foreach ($p in $places) {
+  if (Test-Path -LiteralPath $p) { Add-NameHits (Get-ChildItem -LiteralPath $p -Force -Recurse -Depth 1 -ErrorAction SilentlyContinue) }
+}
+$nameHitList = @($nameHits | Sort-Object -Unique)
+
+# recently opened files (Recent) and Prefetch (Prefetch needs administrator)
+$secRecent = New-Object System.Collections.Generic.List[string]
+$recentDir = Join-Path $ad 'Microsoft\Windows\Recent'
+Get-ChildItem -LiteralPath $recentDir -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
+  $k = Test-Hit $_.Name
+  if ($k) { $secRecent.Add("  $($_.Name)  (match: $k, last used $($_.LastWriteTime))") }
+}
+if ($secRecent.Count -eq 0) { $secRecent.Add('  none found') }
+
+$secPre = New-Object System.Collections.Generic.List[string]
+$pfDir = Join-Path $env:SystemRoot 'Prefetch'
+try {
+  $pf = @(Get-ChildItem -LiteralPath $pfDir -Filter *.pf -ErrorAction Stop)
+  foreach ($f in $pf) {
+    $k = Test-Hit $f.Name
+    if ($k) { $secPre.Add("  $($f.Name)  (match: $k, last run $($f.LastWriteTime))") }
+  }
+  if ($secPre.Count -eq 0) { $secPre.Add("  none found ($($pf.Count) entries checked)") }
+} catch { $secPre.Add('  not readable. Run RunSS.bat as administrator to include Prefetch.') }
+
+# launchers found
+$secLaunch = New-Object System.Collections.Generic.List[string]
+foreach ($l in $launcherList) { if (Test-Path -LiteralPath $l[1]) { $secLaunch.Add("  $($l[0])   ->  $($l[1])") } }
+foreach ($d in ($discovered | Sort-Object -Unique)) { $secLaunch.Add("  (found by search)   ->  $d") }
+if ($secLaunch.Count -eq 0) { $secLaunch.Add('  none of the known launcher folders exist') }
+
+# ======================================================================
+#  6. REPORT
+# ======================================================================
+$rep = New-Object System.Collections.Generic.List[string]
+$rep.Add("AerionScanner v1.1 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+$rep.Add("A keyword hit is a LEAD, not proof. Chat lines are other people talking, check them by hand.")
+$rep.Add("Matches by name only, so renamed cheats will not show. A clean report does not mean a clean player.")
+$rep.Add("")
+$rep.Add("== SUMMARY (checked against $keywordTotal client/module/exploit names) ==")
+$rep.Add("  Log hits from the game (most important): $logHits")
+$rep.Add("  Chat hits (other players talking):       $chatHits")
+$rep.Add("  Flagged loaded mods:                     $flaggedMods")
+$rep.Add("  Flagged jars in mods folders:            $flaggedJars")
+$rep.Add("  Flagged version folders:                 $flaggedVers")
+$rep.Add("  Cheat-looking files/folders on PC:       $($nameHitList.Count)")
+if ($kwCounts.Count -gt 0) {
+  $top = ($kwCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 15 | ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ', '
+  $rep.Add("  Most common matches: $top")
+}
+if ($failed.Count -gt 0) { $rep.Add("  Could not copy $($failed.Count) file(s), see the end of this report.") }
+$rep.Add("")
+$rep.Add("== Launchers / clients found on this PC ==")
+foreach ($x in $secLaunch) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Cheat-looking files and folders (names only) ==")
+if ($nameHitList.Count -eq 0) { $rep.Add('  none found') } else { foreach ($x in $nameHitList) { $rep.Add($x) } }
+$rep.Add("")
+$rep.Add("== Files copied: $($copied.Count) ==")
+foreach ($c in $copied) { $rep.Add("  $($c.Name)   (modified $($c.Time))   from $($c.Source)") }
+$rep.Add("")
+$rep.Add("== Keyword hits in logs ==")
+foreach ($x in $secHits) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Loaded mods (from logs that list them) ==")
+if ($secMods.Count -eq 0) { $rep.Add('  no mod lists found in the copied logs') } else { foreach ($x in $secMods) { $rep.Add($x) } }
+$rep.Add("")
+$rep.Add("== Jar files in mods folders (.disabled = not loaded) ==")
+foreach ($x in $secJars) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Installed versions ==")
+foreach ($x in $secVers) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Recent files (Windows Recent list) ==")
+foreach ($x in $secRecent) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Prefetch (programs that were run, even if deleted later) ==")
+foreach ($x in $secPre) { $rep.Add($x) }
+if ($failed.Count -gt 0) {
+  $rep.Add("")
+  $rep.Add("== Could not copy ==")
+  foreach ($x in $failed) { $rep.Add("  $x") }
 }
 
 $rep | Set-Content (Join-Path $out 'report.txt') -Encoding UTF8
+
 # ---- Zip the results so they are easy to send ----
 $zip = Join-Path $PSScriptRoot 'AerionScanner_Results.zip'
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path "$out\*" -DestinationPath $zip -Force
 
-Write-Host "Done. $($copied.Count) logs copied, $totalHits keyword hit(s)."
+Write-Host ''
+Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits: $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, cheat-looking files: $($nameHitList.Count)."
 Write-Host "Send this file: $zip"
 if (Test-Path $zip) { Start-Process explorer.exe "/select,`"$zip`"" } else { Invoke-Item $out }
