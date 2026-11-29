@@ -4,6 +4,8 @@ A small, free, read-only Windows tool that helps chat cops and staff collect Min
 
 It does not detect cheats by itself. It gathers evidence so you can review it faster.
 
+![AerionScanner console output](screenshots/console.png)
+
 ## What it does
 
 - Finds logs in `.minecraft` and 20+ launchers/clients (see list below), plus portable and custom folders it can discover
