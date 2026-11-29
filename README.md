@@ -52,3 +52,5 @@ MIT. See `LICENSE`.
 ## Credits
 
 Made by Agio12 (ex.aerys) and Nice_EX (nice_ex.)
+
+Results are zipped as AerionScanner_Results.zip. Only send it to staff you trust, since logs can contain usernames and IPs.

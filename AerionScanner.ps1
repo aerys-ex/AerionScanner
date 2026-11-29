@@ -127,6 +127,11 @@ foreach ($d in $logDirs) {
 }
 
 $rep | Set-Content (Join-Path $out 'report.txt') -Encoding UTF8
+# ---- Zip the results so they are easy to send ----
+$zip = Join-Path $PSScriptRoot 'AerionScanner_Results.zip'
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Compress-Archive -Path "$out\*" -DestinationPath $zip -Force
+
 Write-Host "Done. $($copied.Count) logs copied, $totalHits keyword hit(s)."
-Write-Host "Results: $out"
-Invoke-Item $out
+Write-Host "Send this file: $zip"
+if (Test-Path $zip) { Start-Process explorer.exe "/select,`"$zip`"" } else { Invoke-Item $out }
