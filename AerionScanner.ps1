@@ -64,7 +64,7 @@ function Get-LogLines($path, $ext) {
       return ($text -split "`r?`n")
     } catch { return @() }
   }
-  return (Get-Content $path -ErrorAction SilentlyContinue)
+  return (Get-Content $path -Encoding UTF8 -ErrorAction SilentlyContinue)
 }
 
 # ---- Report ----
