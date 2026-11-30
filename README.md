@@ -9,18 +9,18 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 ## What it does
 
 - Finds logs in `.minecraft` and 20+ launchers/clients (see list below), plus portable and custom folders it can discover
-- Copies the 10 newest logs plus every `latest.log` (`.gz` files included), even if the game is still running
+- Copies the 10 newest logs plus every `latest.log` (`.gz` files included, hidden ones too), even if the game is still running
 - Scans them for **100+ known hacked clients, cheat modules and exploit strings** (Meteor, Wurst, LiquidBounce, Vape, Rise, Sigma, Future, RusherHack, Novoline, Nursultan, Horion and many more)
-- Lists the mods each log loaded, the jars in mods folders and the installed versions, and marks flagged names
+- Lists the mods each log loaded (Fabric/Quilt-style lists), the jars in mods folders and the installed versions, including hidden files, and marks flagged names
 - Lists cheat-looking files and folders on the PC (names only) from AppData, the user folder, Desktop, Downloads and Documents
-- Checks Windows Recent files and Prefetch (Prefetch needs administrator) for cheat names
-- Writes everything to `report.txt` with a summary at the top, and zips the results so they are easy to send
+- Checks Windows Recent shortcuts (their names and the target paths inside) and Prefetch (Prefetch needs administrator) for cheat names
+- Writes everything to `report.txt` with a summary at the top, and zips the results so they are easy to send. If zipping fails (for example the old zip is still open), it says so and you can send the results folder instead.
 
 ## Usage
 
 1. Download the zip from Releases and extract it to a normal folder (not inside the zip).
-2. Double-click `RunSS.bat`. Right-click and **Run as administrator** if you also want Prefetch checked.
-3. When it finishes, `AerionScanner_Results.zip` appears next to the script. Send that file to the staff member.
+2. Double-click `RunSS.bat`. Right-click and **Run as administrator** if you also want Prefetch checked. Run it from the player's own Windows account; if you elevate to a different admin account, the tool also checks the profile of the user who is logged in.
+3. When it finishes, `AerionScanner_Results.zip` appears next to the script. Send that file to the staff member. If the tool says the zip could not be created, send the `AerionScanner_Results` folder instead.
 
 Inside the results zip:
 
@@ -30,7 +30,7 @@ Inside the results zip:
 Options and extra folders:
 
 - **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders.
-- **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Variables like `%APPDATA%` work, and lines starting with `#` are ignored.
+- **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine.
 
 ## Launchers and clients checked
 
@@ -38,23 +38,28 @@ Vanilla Launcher, TLauncher, SKLauncher, Lunar Client, Badlion Client, Feather C
 
 Lunar, Badlion and Feather are legit clients. Seeing one is not a sign of cheating.
 
+If the tool is started as an administrator that is not the logged-in user, the logged-in user's profile is checked as well (and marked in the report).
+
 ## Reading the report
 
 - `[CHAT]` hits are other players talking (for example someone saying a client's name). They are leads, not proof.
 - `[LOG ]` hits come from the game itself and matter more, but still need checking.
 - Hits show the matched word, so you can see why a line was flagged.
 - `FLAGGED` mods, jars and versions are matched by name only. Renamed cheats will not match.
-- Generic words like "future" or "impact" are only flagged when written like `Future Client` or `Future-2.0.jar`.
+- Generic words like "future" or "impact" are only flagged when written like `Future Client`, `Future-2.0.jar`, `Future 1.2`, `Vape.exe` or `VAPE.EXE-1A2B3C4D.pf`. A plain word in chat does not hit them.
+- Hidden files and folders are included, so a hidden jar or log still shows up.
+- Forge and NeoForge logs do not print a mod list, so use the mods folder section for those.
 - Mods such as freecam or xray are flagged too. They are legit mods on some servers, so check your rules.
 - Jars ending in `.disabled` were not loaded by the game.
 - A clean report does not mean a clean player. Missing or freshly deleted logs are a red flag on their own.
+- `report.txt` contains full file paths with your Windows username. Remove personal paths before posting it publicly.
 
 ## Privacy
 
 - Everything stays on the PC it runs on. There are no network calls and nothing is uploaded.
 - The script only reads and copies files. It never deletes or edits your game files.
-- Beyond logs, it only lists file and folder **names** in a few common places, and never opens or copies those files.
-- Logs can contain usernames, IPs and file paths. Only send the results zip to staff you trust, and never post real logs publicly.
+- Beyond logs, it only lists file and folder **names** in a few common places, and never opens or copies those files. The only files it reads inside are Recent shortcuts, to see which path they point to.
+- Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to staff you trust, and never post real logs publicly.
 - Read `AerionScanner.ps1` before running it. It is plain PowerShell.
 
 ## Good SS practice
