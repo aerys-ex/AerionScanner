@@ -1,8 +1,17 @@
-# AerionScanner v1.2.1 - read-only Minecraft log collector + keyword scanner for screenshares.
-# It only COPIES logs next to this script and writes a local report. Nothing is uploaded.
-# Optional: run with -Quick to skip the slower search for portable/custom launcher folders.
+# AerionScanner v1.3.0 - read-only Minecraft log + deleted-evidence collector for screenshares.
+# It only COPIES/READS files on this PC and writes a local report. Nothing is uploaded.
+#
+#   -Quick     skip the slow search for portable / custom launcher folders
+#   -Forensics (admin) also read the NTFS change journal and old Volume Shadow Copies
+#   -DeepJars  open jars and read mod metadata + nested jars to catch renamed cheats
+#
+# Without switches it runs every normal (read-only, non-admin) check.
 
-param([switch]$Quick)
+param(
+  [switch]$Quick,
+  [switch]$Forensics,
+  [switch]$DeepJars
+)
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference    = 'SilentlyContinue'
@@ -43,6 +52,14 @@ if (-not $up) {
   Write-Host 'Cannot find your user profile (USERPROFILE is empty). Run this from a normal desktop session.' -ForegroundColor Red
   exit 1
 }
+
+# Some evidence (Prefetch, the USN journal, other users' Recycle Bin, Volume Shadow Copies) needs
+# administrator. Everything else works for a normal user.
+$isAdmin = $false
+try {
+  $winId = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $isAdmin = (New-Object Security.Principal.WindowsPrincipal($winId)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch {}
 
 # When the tool is started as a different administrator account, the game belongs to the user who
 # is logged in, not to the admin account. Find that profile too and check it as well.
@@ -162,11 +179,38 @@ if (-not $Quick) {
 }
 
 # Normalise. Keep drive roots like "D:\" intact (trimming them to "D:" would scan the wrong folder).
-$roots = @($roots | Where-Object { $_ } | ForEach-Object {
+$rootsAll = @($roots | Where-Object { $_ } | ForEach-Object {
   $p = $_.Trim()
   if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
   $p
-} | Sort-Object -Unique | Where-Object { Test-Path -LiteralPath $_ })
+} | Sort-Object -Unique)
+# rootsAll keeps deleted paths: a shadow copy can still contain them even when Test-Path fails now.
+$roots = @($rootsAll | Where-Object { Test-Path -LiteralPath $_ })
+
+# Instances are folders that look like a .minecraft / launcher profile. They are found separately
+# from the logs folder, because a player can delete logs\ while mods\, crash-reports\ and config\
+# stay behind. Those leftovers are often enough to name the cheat.
+$instanceDirs = New-Object System.Collections.Generic.List[string]
+$seenInst = @{}
+function Add-Instance([string]$p) {
+  if (-not $p) { return }
+  $key = $p.TrimEnd('\')
+  if ($seenInst.ContainsKey($key)) { return }
+  $seenInst[$key] = $true
+  $instanceDirs.Add($key)
+}
+foreach ($r in $roots) {
+  Add-Instance $r
+  foreach ($c in (Get-ChildItem -LiteralPath $r -Directory -Recurse -Depth 3 -Force -Attributes !ReparsePoint -ErrorAction SilentlyContinue)) {
+    $full = $c.FullName
+    if ((Test-Path -LiteralPath (Join-Path $full 'logs')) -or
+        (Test-Path -LiteralPath (Join-Path $full 'mods')) -or
+        (Test-Path -LiteralPath (Join-Path $full 'versions')) -or
+        (Test-Path -LiteralPath (Join-Path $full 'crash-reports'))) {
+      Add-Instance $full
+    }
+  }
+}
 
 # ======================================================================
 #  2. WHAT TO FLAG (a hit is a lead, NOT proof)
@@ -240,8 +284,7 @@ function Test-ChatLine([string]$line) {
 # ======================================================================
 #  3. HELPERS
 # ======================================================================
-function Get-Label($logsDir) {
-  $p = Split-Path $logsDir -Parent
+function Get-InstLabel($p) {
   $leaf = Split-Path $p -Leaf
   if ($leaf -eq '.minecraft' -or $leaf -eq 'minecraft') {
     $pp = Split-Path (Split-Path $p -Parent) -Leaf
@@ -250,6 +293,10 @@ function Get-Label($logsDir) {
   $leaf = $leaf.TrimStart('.')
   if (-not $leaf) { $leaf = 'minecraft' }
   return ($leaf -replace '[\\/:*?"<>|]', '_')
+}
+
+function Get-Label($logsDir) {
+  return (Get-InstLabel (Split-Path $logsDir -Parent))
 }
 
 function Copy-Safe($src, $dest, $time) {
@@ -285,6 +332,64 @@ function Get-LogLines($path, $ext) {
   return (Get-Content -LiteralPath $path -Encoding UTF8 -ReadCount 0 -ErrorAction SilentlyContinue)
 }
 
+# -DeepJars: read the metadata a mod declares about itself (mod id / display name) and the names
+# of jars packed inside it. This catches a cheat jar that was renamed to look harmless, and
+# jar-in-jar cheats that never appear in the mods folder. Only metadata entries are read.
+function Get-JarMeta([string]$jar) {
+  $ids    = New-Object System.Collections.Generic.List[string]
+  $nested = New-Object System.Collections.Generic.List[string]
+  $grab = {
+    param($txt, $list)
+    if (-not $txt) { return }
+    foreach ($m in [regex]::Matches($txt, '(?i)"(?:id|modid|modId)"\s*:\s*"([^"]{1,80})"')) { $list.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($txt, '(?i)"(?:name|displayName)"\s*:\s*"([^"]{1,80})"')) { $list.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($txt, '(?im)^\s*modId\s*=\s*"([^"]{1,80})"')) { $list.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($txt, '(?im)^\s*displayName\s*=\s*"([^"]{1,80})"')) { $list.Add($m.Groups[1].Value) }
+  }
+  try {
+    if (-not ('System.IO.Compression.ZipFile' -as [type])) {
+      Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    }
+    $z = [IO.Compression.ZipFile]::OpenRead($jar)
+    try {
+      $innerCount = 0
+      foreach ($e in $z.Entries) {
+        $n = $e.FullName
+        if ($n -match '(?i)^META-INF[\\/]jars[\\/].+\.jar$') {
+          $nested.Add([IO.Path]::GetFileName($n))
+          # one level deeper: a nested jar can be renamed too
+          if ($innerCount -lt 20 -and $e.Length -le 4MB) {
+            $innerCount++
+            try {
+              $ms = New-Object IO.MemoryStream
+              $s = $e.Open(); $s.CopyTo($ms); $s.Dispose()
+              $ms.Position = 0
+              $iz = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Read)
+              try {
+                foreach ($ie in $iz.Entries) {
+                  if ($ie.FullName -match '(?i)^(fabric\.mod\.json|quilt\.mod\.json|mcmod\.info|META-INF[\\/](neoforge\.)?mods\.toml)$' -and $ie.Length -le 1MB) {
+                    $sr = New-Object IO.StreamReader($ie.Open())
+                    try { $t = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                    & $grab $t $ids
+                  }
+                }
+              } finally { $iz.Dispose(); $ms.Dispose() }
+            } catch {}
+          }
+          continue
+        }
+        if ($n -match '(?i)^(fabric\.mod\.json|quilt\.mod\.json|mcmod\.info|META-INF[\\/](neoforge\.)?mods\.toml)$') {
+          if ($e.Length -gt 1MB) { continue }
+          $sr = New-Object IO.StreamReader($e.Open())
+          try { $txt = $sr.ReadToEnd() } finally { $sr.Dispose() }
+          & $grab $txt $ids
+        }
+      }
+    } finally { $z.Dispose() }
+  } catch {}
+  return [pscustomobject]@{ Ids = @($ids | Sort-Object -Unique); Nested = @($nested | Sort-Object -Unique) }
+}
+
 # ======================================================================
 #  4. COLLECT LOGS
 # ======================================================================
@@ -292,6 +397,9 @@ Write-Host 'Collecting logs...'
 $logDirs = @(foreach ($r in $roots) {
   Get-ChildItem -LiteralPath $r -Directory -Recurse -Depth 6 -Filter logs -Force -ErrorAction SilentlyContinue
 }) | Sort-Object FullName -Unique
+
+# a logs folder always means its parent is an instance, even if the marker check above missed it
+foreach ($d in $logDirs) { Add-Instance (Split-Path $d.FullName -Parent) }
 
 $logs = @(foreach ($d in $logDirs) {
   $label = Get-Label $d.FullName
@@ -324,6 +432,208 @@ foreach ($f in $picked) {
     $copied += [pscustomobject]@{ Path = $dest; Name = $name; Source = $f.FullName; Time = $f.LastWriteTime; Ext = $f.Extension }
   } else { $failed += $f.FullName }
 }
+
+# ======================================================================
+#  4b. VOLUME SHADOW COPIES (-Forensics, admin)
+# ======================================================================
+# System Restore / shadow copies keep read-only snapshots of the disk. If the player deleted
+# logs\ or mods\, an older snapshot may still contain them. Only names and logs are read.
+$secShadow = New-Object System.Collections.Generic.List[string]
+$shadowCopies = @()
+$shadowLogsRecovered = 0
+if ($Forensics) {
+  if (-not $isAdmin) {
+    $secShadow.Add('  skipped: -Forensics needs administrator (use RunSS-Forensics.bat).')
+  } else {
+    Write-Host 'Checking Volume Shadow Copies for older copies of the logs...'
+    try {
+      $vss = @(& vssadmin list shadows 2>$null)
+      foreach ($line in $vss) {
+        if ($line -match 'HarddiskVolumeShadowCopy(\d+)') {
+          $idx = [int]$matches[1]
+          if (-not ($shadowCopies | Where-Object { $_.Index -eq $idx })) {
+            $shadowCopies += [pscustomobject]@{ Index = $idx; Created = 'unknown' }
+          }
+        } elseif ($shadowCopies.Count -gt 0 -and $line -match '(?i)creation time[: ]+(.+)$') {
+          $shadowCopies[-1].Created = $matches[1].Trim()
+        }
+      }
+    } catch {}
+    if ($shadowCopies.Count -eq 0) {
+      $secShadow.Add('  no shadow copies exist on this PC (System Restore is off or never ran).')
+    } else {
+      $shadowRoots = @(@($launcherList | ForEach-Object { $_[1] }) + @($rootsAll) | Sort-Object -Unique)
+      foreach ($sc in $shadowCopies) {
+        $prefix = "\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy$($sc.Index)\"
+        $secShadow.Add("  -- shadow copy $($sc.Index)  (created: $($sc.Created))")
+        $foundInCopy = 0
+        foreach ($lr in $shadowRoots) {
+          if ($lr -notmatch '^([A-Za-z]):\\(.*)$') { continue }
+          $sroot = $prefix + $matches[2]
+          $slogs = Join-Path $sroot 'logs'
+          try {
+            if ([IO.Directory]::Exists($slogs)) {
+              $files = @([IO.Directory]::GetFiles($slogs) | Where-Object { $_ -match '(?i)\.(log|log\.gz)$' } |
+                Sort-Object { [IO.File]::GetLastWriteTime($_) } -Descending | Select-Object -First 3)
+              foreach ($sf in $files) {
+                $leaf = [IO.Path]::GetFileName($sf)
+                $label = (($sroot -split '\\')[-1]).TrimStart('.')
+                if (-not $label) { $label = 'minecraft' }
+                $name = ('shadow{0}-{1}-{2}' -f $sc.Index, $label, $leaf) -replace '[\\/:*?"<>|]', '_'
+                if ($name.Length -gt 100) { $name = $name.Substring(0, 100) }
+                $dest = Join-Path $logsOut $name
+                $when = [IO.File]::GetLastWriteTime($sf)
+                if (Copy-Safe $sf $dest $when) {
+                  $copied += [pscustomobject]@{ Path = $dest; Name = $name; Source = $sf; Time = $when; Ext = [IO.Path]::GetExtension($leaf) }
+                  $shadowLogsRecovered++
+                  $foundInCopy++
+                  $secShadow.Add("     recovered $leaf  (from $sroot\logs)")
+                }
+              }
+            }
+            $smods = Join-Path $sroot 'mods'
+            if ([IO.Directory]::Exists($smods)) {
+              $jars = @([IO.Directory]::GetFiles($smods) | Where-Object { $_ -match '(?i)\.jar(\.disabled)?$' })
+              if ($jars.Count -gt 0) {
+                $foundInCopy++
+                $secShadow.Add("     mods folder with $($jars.Count) jar(s): $smods")
+                foreach ($j in $jars) {
+                  $jn = Split-Path $j -Leaf
+                  $jk = Test-Hit $jn
+                  if ($jk) { $secShadow.Add("       $jn  <-- FLAGGED ($jk)") }
+                }
+              }
+            }
+          } catch {}
+        }
+        if ($foundInCopy -eq 0) { $secShadow.Add('     no readable Minecraft logs or mods in this copy') }
+      }
+    }
+  }
+}
+
+# ======================================================================
+#  4c. RECYCLE BIN (original path + deletion time of deleted files)
+# ======================================================================
+function Read-RecycleInfo([string]$path) {
+  try {
+    $b = [IO.File]::ReadAllBytes($path)
+    if ($b.Length -lt 28) { return $null }
+    $ver   = [BitConverter]::ToInt64($b, 0)
+    $bytes = [BitConverter]::ToInt64($b, 8)
+    $ft    = [BitConverter]::ToInt64($b, 16)
+    $when  = $null
+    try { $when = [DateTime]::FromFileTime($ft) } catch {}
+    if ($ver -ge 2) {
+      $len = [BitConverter]::ToInt32($b, 24)
+      if ($len -le 0 -or $len -gt 32767) { return $null }
+      $avail = [int](($b.Length - 28) / 2)
+      if ($len -gt $avail) { $len = $avail }
+      $orig = [Text.Encoding]::Unicode.GetString($b, 28, $len * 2).TrimEnd([char]0)
+    } else {
+      $n = [Math]::Min(520, $b.Length - 28)
+      $orig = [Text.Encoding]::Unicode.GetString($b, 28, $n).TrimEnd([char]0)
+    }
+    return [pscustomobject]@{ Path = $orig; Deleted = $when; Bytes = $bytes }
+  } catch { return $null }
+}
+
+$secBin = New-Object System.Collections.Generic.List[string]
+$secBinMods = New-Object System.Collections.Generic.List[string]
+$secBinLogs = New-Object System.Collections.Generic.List[string]
+$secBinMeta = New-Object System.Collections.Generic.List[string]
+$binHits = 0; $binChecked = 0; $binModHits = 0; $binLogHits = 0; $binMetaHits = 0; $binLogsRecovered = 0
+$binDirs = New-Object System.Collections.Generic.List[string]
+foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+  if (-not $drive.IsReady) { continue }
+  if ($drive.DriveType -ne 'Fixed' -and $drive.DriveType -ne 'Removable') { continue }
+  $rb = Join-Path $drive.RootDirectory.FullName '$Recycle.Bin'
+  if (Test-Path -LiteralPath $rb) { $binDirs.Add($rb) }
+}
+foreach ($rb in $binDirs) {
+  foreach ($sid in (Get-ChildItem -LiteralPath $rb -Directory -Force -ErrorAction SilentlyContinue)) {
+    foreach ($it in (Get-ChildItem -LiteralPath $sid.FullName -File -Force -Filter '$I*' -ErrorAction SilentlyContinue)) {
+      $binChecked++
+      $info = Read-RecycleInfo $it.FullName
+      if (-not $info -or -not $info.Path) { continue }
+      $k = Test-Hit $info.Path
+      if ($k) {
+        $binHits++
+        if ($secBin.Count -lt 200) {
+          $secBin.Add("  $($info.Path)  (deleted $($info.Deleted), match: $k, $([math]::Round($info.Bytes / 1KB, 1)) KB)")
+        }
+      }
+      # deleted logs or a whole Minecraft folder: direct proof things were removed
+      $isLogItem = ($info.Path -match '(?i)[\\/]logs[\\/][^\\/]*\.log(\.gz)?$' -or $info.Path -match '(?i)[\\/]logs$')
+      $isMcItem  = ($info.Path -match '(?i)[\\/](\.minecraft|minecraft|mods|crash-reports|config)$')
+      if (($isLogItem -or $isMcItem) -and $binLogHits -lt 100) {
+        $binLogHits++
+        $secBinLogs.Add("  $($info.Path)  (deleted $($info.Deleted))")
+        # if the deleted item is still in the bin as $R..., recover logs and list jar names
+        $rpath = Join-Path (Split-Path $it.FullName -Parent) ('$R' + $it.Name.Substring(2))
+        $recovered = @()
+        if (Test-Path -LiteralPath $rpath -PathType Leaf) {
+          if ($isLogItem) { $recovered += Get-Item -LiteralPath $rpath -Force }
+        } elseif (Test-Path -LiteralPath $rpath -PathType Container) {
+          $recovered += Get-ChildItem -LiteralPath $rpath -File -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.gz' } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 15
+          foreach ($rj in (Get-ChildItem -LiteralPath $rpath -File -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match '(?i)\.jar(\.disabled)?$' } | Select-Object -First 50)) {
+            $jn = $rj.Name
+            $jk = Test-Hit $jn
+            if ($jk -and $binModHits -lt 50) {
+              $binModHits++
+              $secBinMods.Add("  $($info.Path) -> $jn  (deleted $($info.Deleted), match: $jk)")
+            }
+            if ($DeepJars) {
+              $meta = Get-JarMeta $rj.FullName
+              foreach ($id in $meta.Ids) {
+                $mk = Test-Hit $id
+                if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
+                if ($mk -and $binMetaHits -lt 50) {
+                  $binMetaHits++
+                  $secBinMeta.Add("  $($info.Path) -> $jn metadata: $id  <-- FLAGGED ($mk)")
+                }
+              }
+            }
+          }
+        }
+        foreach ($rf in $recovered) {
+          if ($rf.Extension -ne '.log' -and $rf.Extension -ne '.gz') { continue }
+          $rname = ('recycle-{0}-{1}' -f ($copied.Count + 1), $rf.Name) -replace '[\\/:*?"<>|]', '_'
+          if ($rname.Length -gt 100) { $rname = $rname.Substring(0, 100) }
+          $rdest = Join-Path $logsOut $rname
+          if (Copy-Safe $rf.FullName $rdest $info.Deleted) {
+            try { (Get-Item -LiteralPath $rdest -Force).Attributes = [IO.FileAttributes]::Normal } catch {}
+            $copied += [pscustomobject]@{ Path = $rdest; Name = $rname; Source = "$($rf.FullName) (deleted from $($info.Path))"; Time = $info.Deleted; Ext = $rf.Extension }
+            $binLogsRecovered++
+          }
+        }
+      }
+      if (-not $k -and $info.Path -match '(?i)[\\/]mods[\\/]([^\\/]+\.jar)$' -and $binModHits -lt 50) {
+        $binModHits++
+        $secBinMods.Add("  $($info.Path)  (deleted $($info.Deleted), renamed cheats cannot be name-matched)")
+      }
+      # -DeepJars: the deleted file is still in the bin as $R..., so read its metadata too
+      if ($DeepJars -and $info.Path -match '(?i)\.jar(\.disabled)?$') {
+        $rpath = Join-Path (Split-Path $it.FullName -Parent) ('$R' + $it.Name.Substring(2))
+        if (Test-Path -LiteralPath $rpath) {
+          $meta = Get-JarMeta $rpath
+          foreach ($id in $meta.Ids) {
+            $mk = Test-Hit $id
+            if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
+            if ($mk -and $binMetaHits -lt 50) {
+              $binMetaHits++
+              $secBinMeta.Add("  $($info.Path)  -> metadata: $id  <-- FLAGGED ($mk)")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+if ($binHits -eq 0) { $secBin.Add("  no known cheat names found ($binChecked deleted-file entries checked)") }
 
 # ======================================================================
 #  5. SCAN (one pass per file: keyword hits and mod lists together)
@@ -398,9 +708,9 @@ if ($secMods.Count -eq 0) { $secMods.Add('  no mod lists found in the copied log
 $secJars = New-Object System.Collections.Generic.List[string]
 $secVers = New-Object System.Collections.Generic.List[string]
 $flaggedJars = 0; $flaggedVers = 0
+$jarsOpened = 0
 $seenMods = @{}; $seenVers = @{}
-foreach ($d in $logDirs) {
-  $base = Split-Path $d.FullName -Parent
+foreach ($base in $instanceDirs) {
   $modsDir = Join-Path $base 'mods'
   if ((Test-Path -LiteralPath $modsDir) -and -not $seenMods[$modsDir]) {
     $seenMods[$modsDir] = $true
@@ -409,6 +719,24 @@ foreach ($d in $logDirs) {
       $k = Test-Hit $_.Name
       if ($k) { $flaggedJars++; $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))  <-- FLAGGED ($k)") }
       else    { $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))") }
+      if ($DeepJars -and $_.Name -match '(?i)\.jar(\.disabled)?$') {
+        $jarsOpened++
+        $meta = Get-JarMeta $_.FullName
+        foreach ($id in $meta.Ids) {
+          $mk = Test-Hit $id
+          if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
+          if ($mk) {
+            $flaggedJars++
+            $renamed = ''
+            if ($_.Name -notmatch [regex]::Escape($id)) { $renamed = '  [renamed jar]' }
+            $secJars.Add("       metadata: $id  <-- FLAGGED ($mk)$renamed")
+          }
+        }
+        foreach ($nj in $meta.Nested) {
+          $nk = Test-Hit $nj
+          if ($nk) { $flaggedJars++; $secJars.Add("       nested jar: $nj  <-- FLAGGED ($nk)") }
+        }
+      }
     }
   }
   $verDir = Join-Path $base 'versions'
@@ -424,6 +752,239 @@ foreach ($d in $logDirs) {
 if ($secJars.Count -eq 0) { $secJars.Add('  no mods folders found') }
 if ($secVers.Count -eq 0) { $secVers.Add('  no versions folders found') }
 
+# ======================================================================
+#  5b. CRASH REPORTS (Forge/Fabric write the loaded mod list here too)
+# ======================================================================
+$secCrash = New-Object System.Collections.Generic.List[string]
+$crashHits = 0; $crashFiles = 0; $crashCopied = 0
+$crashOut = Join-Path $out 'crash-reports'
+foreach ($inst in $instanceDirs) {
+  $cr = Join-Path $inst 'crash-reports'
+  if (-not (Test-Path -LiteralPath $cr)) { continue }
+  $files = @(Get-ChildItem -LiteralPath $cr -File -Force -Filter *.txt -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 15)
+  if ($files.Count -eq 0) { continue }
+  $crashFiles += $files.Count
+  $secCrash.Add("  -- $cr  ($($files.Count) newest report(s) read)")
+  $modJars = New-Object System.Collections.Generic.List[string]
+  $idx = 0
+  foreach ($f in $files) {
+    $idx++
+    if ($f.Length -gt 4MB) { continue }
+    $lines = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
+    $shown = 0
+    foreach ($line in $lines) {
+      foreach ($m in [regex]::Matches($line, '(?i)([A-Za-z0-9_.+\-]{1,80}\.jar)')) {
+        $jarName = $m.Groups[1].Value
+        if (-not $modJars.Contains($jarName)) { $modJars.Add($jarName) }
+      }
+      $k = Test-Hit $line
+      if ($k) {
+        $crashHits++
+        if ($shown -lt 12) {
+          $shown++
+          $txt = $line.Trim(); if ($txt.Length -gt 220) { $txt = $txt.Substring(0, 220) + '...' }
+          $secCrash.Add("     $($f.Name): (match: $k)  $txt")
+        }
+      }
+    }
+    if ($idx -le 5) {
+      try {
+        if (-not (Test-Path -LiteralPath $crashOut)) { New-Item -ItemType Directory -Force -Path $crashOut | Out-Null }
+        $cname = ('{0}-{1}' -f (Get-InstLabel $inst), $f.Name) -replace '[\\/:*?"<>|]', '_'
+        if ($cname.Length -gt 100) { $cname = $cname.Substring(0, 100) }
+        Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $crashOut $cname) -Force -ErrorAction Stop
+        $crashCopied++
+      } catch {}
+    }
+  }
+  if ($modJars.Count -gt 0) {
+    $secCrash.Add("     mod jars named in these reports: $($modJars.Count)")
+    foreach ($j in $modJars) {
+      $jk = Test-Hit $j
+      if ($jk) { $secCrash.Add("       $j  <-- FLAGGED ($jk)") }
+    }
+  }
+}
+if ($secCrash.Count -eq 0) { $secCrash.Add('  no crash reports found') }
+
+# ======================================================================
+#  5c. NAMES INSIDE INSTANCES (config folders and leftovers outside logs)
+# ======================================================================
+$secInst = New-Object System.Collections.Generic.List[string]
+$instNameHits = 0
+$scanSubs = @('config','.vape','.config','.meteor','.wurst','screenshots','saves','schematics','resourcepacks','shaderpacks')
+foreach ($inst in $instanceDirs) {
+  $found = New-Object System.Collections.Generic.List[string]
+  foreach ($sub in $scanSubs) {
+    $p = Join-Path $inst $sub
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    $depth = if ($sub -in @('saves','screenshots','resourcepacks','shaderpacks')) { 1 } else { 3 }
+    $items = @(Get-ChildItem -LiteralPath $p -Force -Recurse -Depth $depth -ErrorAction SilentlyContinue -Attributes !ReparsePoint)
+    foreach ($it in $items) {
+      $k = Test-Hit $it.Name
+      if (-not $k -and $it.PSIsContainer -and ($ambiguousNames -contains $it.Name.ToLower())) { $k = "folder named '$($it.Name)'" }
+      if ($k) {
+        $instNameHits++
+        $rel = $it.FullName.Substring($inst.Length).TrimStart('\')
+        $found.Add("     $rel  (match: $k)")
+      }
+    }
+  }
+  foreach ($it in (Get-ChildItem -LiteralPath $inst -Force -ErrorAction SilentlyContinue)) {
+    $k = Test-Hit $it.Name
+    if ($k) { $instNameHits++; $found.Add("     $($it.Name)  (match: $k)") }
+  }
+  if ($found.Count -gt 0) {
+    $secInst.Add("  -- $inst")
+    foreach ($l in ($found | Select-Object -First 60)) { $secInst.Add($l) }
+    if ($found.Count -gt 60) { $secInst.Add("     ... $($found.Count - 60) more") }
+  }
+}
+if ($secInst.Count -eq 0) { $secInst.Add('  none found') }
+
+# ======================================================================
+#  5d. USERASSIST (files/programs started from Explorer; survives deletion)
+# ======================================================================
+function ConvertFrom-Rot13([string]$s) {
+  $chars = $s.ToCharArray()
+  for ($i = 0; $i -lt $chars.Length; $i++) {
+    $c = [int]$chars[$i]
+    if ($c -ge 65 -and $c -le 90) { $chars[$i] = [char]((($c - 65 + 13) % 26) + 65) }
+    elseif ($c -ge 97 -and $c -le 122) { $chars[$i] = [char]((($c - 97 + 13) % 26) + 97) }
+  }
+  return (-join $chars)
+}
+
+$secUA = New-Object System.Collections.Generic.List[string]
+$uaHits = 0; $uaChecked = 0
+$uaSeen = @{}
+$uaRoots = New-Object System.Collections.Generic.List[string]
+$uaRoots.Add('Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist')
+try {
+  foreach ($sku in (Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+    if ($sku.PSChildName -match '^S-1-5-21-') {
+      $uaRoots.Add("Registry::HKEY_USERS\$($sku.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist")
+    }
+  }
+} catch {}
+foreach ($uar in ($uaRoots | Sort-Object -Unique)) {
+  if (-not (Test-Path -LiteralPath $uar)) { continue }
+  foreach ($guid in (Get-ChildItem -LiteralPath $uar -ErrorAction SilentlyContinue)) {
+    $countKey = "Registry::$($guid.Name)\Count"
+    if (-not (Test-Path -LiteralPath $countKey)) { continue }
+    $key = Get-Item -LiteralPath $countKey -ErrorAction SilentlyContinue
+    if (-not $key) { continue }
+    foreach ($vn in $key.GetValueNames()) {
+      if (-not $vn) { continue }
+      $uaChecked++
+      $path = ConvertFrom-Rot13 $vn
+      $k = Test-Hit $path
+      if (-not $k) { continue }
+      if ($uaSeen.ContainsKey($path)) { continue }
+      $uaSeen[$path] = $true
+      $data = $key.GetValue($vn)
+      $runs = $null; $last = $null
+      if ($data -is [byte[]]) {
+        if ($data.Length -ge 8) { $runs = [BitConverter]::ToInt32($data, 4) }
+        if ($data.Length -ge 68) {
+          $ticks = [BitConverter]::ToInt64($data, 60)
+          if ($ticks -gt 0) { try { $last = [DateTime]::FromFileTime($ticks) } catch {} }
+        }
+      }
+      $gone = ''
+      if ($path -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $path -ErrorAction SilentlyContinue)) {
+        $gone = '  [path no longer exists]'
+      }
+      $uaHits++
+      if ($secUA.Count -lt 200) {
+        $lastTxt = if ($last) { $last } else { 'unknown' }
+        $secUA.Add("  $path  (match: $k, runs: $runs, last: $lastTxt$gone)")
+      }
+    }
+  }
+}
+if ($uaHits -eq 0) { $secUA.Add("  no known cheat names found ($uaChecked entries checked)") }
+
+# ======================================================================
+#  5e. JUMP LISTS (recently opened files; survives deleting the file)
+# ======================================================================
+$secJump = New-Object System.Collections.Generic.List[string]
+$jumpHits = 0; $jumpChecked = 0
+foreach ($u in $userHomes) {
+  foreach ($sub in 'AutomaticDestinations','CustomDestinations') {
+    $jd = Join-Path $u.AppData "Microsoft\Windows\Recent\$sub"
+    if (-not (Test-Path -LiteralPath $jd)) { continue }
+    foreach ($f in (Get-ChildItem -LiteralPath $jd -File -Force -ErrorAction SilentlyContinue)) {
+      $jumpChecked++
+      try {
+        $bytes = [IO.File]::ReadAllBytes($f.FullName)
+        $text  = [Text.Encoding]::Unicode.GetString($bytes)
+        $found = New-Object System.Collections.Generic.List[string]
+        foreach ($m in [regex]::Matches($text, '(?i)[A-Za-z]:\\[^\x00-\x1F"<>|*?]{2,259}')) { $found.Add($m.Value.Trim()) }
+        if ($found.Count -eq 0) {
+          $atext = [Text.Encoding]::ASCII.GetString($bytes)
+          foreach ($m in [regex]::Matches($atext, '(?i)[A-Za-z]:\\[^\x00-\x1F"<>|*?]{2,259}')) { $found.Add($m.Value.Trim()) }
+        }
+        $seenJ = @{}
+        foreach ($p in $found) {
+          if ($seenJ[$p]) { continue }
+          $seenJ[$p] = $true
+          $k = Test-Hit $p
+          if ($k) {
+            $jumpHits++
+            if ($secJump.Count -lt 200) {
+              $secJump.Add("  $p  (match: $k, in $($f.Name), last written $($f.LastWriteTime))")
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+}
+if ($jumpHits -eq 0) { $secJump.Add("  no known cheat names found ($jumpChecked jump list file(s) checked)") }
+
+# ======================================================================
+#  5f. NTFS USN JOURNAL (-Forensics, admin): created/deleted/renamed names
+# ======================================================================
+$secUsn = New-Object System.Collections.Generic.List[string]
+$usnHits = 0; $usnRecords = 0
+if ($Forensics) {
+  if (-not $isAdmin) {
+    $secUsn.Add('  skipped: -Forensics needs administrator (use RunSS-Forensics.bat).')
+  } else {
+    Write-Host 'Reading the NTFS change journal (this can take a minute)...'
+    foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+      if (-not $drive.IsReady -or $drive.DriveType -ne 'Fixed') { continue }
+      $dl = $drive.Name.Substring(0, 2)
+      $secUsn.Add("  -- $dl journal")
+      try {
+        # findstr does the heavy filtering natively (fast); PowerShell only sees a small result set.
+        $patterns = @('.jar','.exe','.dll','.zip','.bat','.cmd','.ps1','vape','wurst','meteor','liquidbounce','cheat','hack')
+        $flt = (($patterns | ForEach-Object { '/c:"' + $_ + '"' }) -join ' ')
+        $cmdline = "fsutil usn readjournal $dl csv 2>nul | findstr /i $flt"
+        $matched = @(& cmd /c $cmdline | Select-Object -First 500)
+        $usnRecords += $matched.Count
+        $driveHits = 0
+        foreach ($line in $matched) {
+          $k = Test-Hit $line
+          if (-not $k) { continue }
+          $usnHits++; $driveHits++
+          $reason = ''
+          if ($line -match '(?i)File delete') { $reason = ' [delete]' }
+          elseif ($line -match '(?i)File create') { $reason = ' [create]' }
+          elseif ($line -match '(?i)rename') { $reason = ' [rename]' }
+          if ($secUsn.Count -lt 400) {
+            $t = $line.Trim(); if ($t.Length -gt 240) { $t = $t.Substring(0, 240) + '...' }
+            $secUsn.Add("     (match: $k)$reason  $t")
+          }
+        }
+        if ($driveHits -eq 0) { $secUsn.Add('     no keyword matches in related records (capped at 500)') }
+      } catch { $secUsn.Add('     journal not readable (USN may be disabled on this drive).') }
+    }
+  }
+}
+
 # cheat-looking files and folders on the PC (names only, nothing is opened or copied)
 $nameHits = New-Object System.Collections.Generic.List[string]
 function Add-NameHits($items) {
@@ -435,6 +996,11 @@ function Add-NameHits($items) {
 foreach ($u in $userHomes) {
   foreach ($p in @($u.AppData, $u.LocalAppData, $u.Home)) {
     if ($p) { Add-NameHits (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue) }
+  }
+  # installers and unpacked clients often sit in Temp after the cheat folder was deleted
+  $tmp = Join-Path $u.LocalAppData 'Temp'
+  if ($tmp -and (Test-Path -LiteralPath $tmp)) {
+    Add-NameHits (Get-ChildItem -LiteralPath $tmp -Force -ErrorAction SilentlyContinue)
   }
 }
 foreach ($r in $roots) {
@@ -502,9 +1068,9 @@ if ($secLaunch.Count -eq 0) { $secLaunch.Add('  none of the known launcher folde
 #  6. REPORT
 # ======================================================================
 $rep = New-Object System.Collections.Generic.List[string]
-$rep.Add("AerionScanner v1.2.1 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+$rep.Add("AerionScanner v1.3.0 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
 $rep.Add("A keyword hit is a LEAD, not proof. Chat lines are other people talking, check them by hand.")
-$rep.Add("Matches are by name only, so renamed cheats will not show. A clean report does not mean a clean player.")
+$rep.Add("Names catch most cheats; -DeepJars also reads jar metadata for renamed ones. A clean report does not mean a clean player.")
 $rep.Add("Paths in this report include your Windows username. Remove personal paths before posting it publicly.")
 $rep.Add("")
 if ($otherHome) {
@@ -518,6 +1084,20 @@ $rep.Add("  Flagged loaded mods:                     $flaggedMods")
 $rep.Add("  Flagged jars in mods folders:            $flaggedJars")
 $rep.Add("  Flagged version folders:                 $flaggedVers")
 $rep.Add("  Cheat-looking files/folders on PC:       $($nameHitList.Count)")
+$rep.Add("  Crash-report hits:                       $crashHits")
+$rep.Add("  Crash reports read / copied:             $crashFiles / $crashCopied")
+$rep.Add("  Config/instance name hits:               $instNameHits")
+$rep.Add("  Recycle Bin deleted-name hits:           $binHits")
+$rep.Add("  Deleted mod jars in Recycle Bin:         $binModHits")
+$rep.Add("  Deleted logs/folders in Recycle Bin:    $binLogHits")
+$rep.Add("  Deleted logs recovered & scanned:        $binLogsRecovered")
+$rep.Add("  Deleted-jar metadata hits:               $binMetaHits")
+$rep.Add("  UserAssist hits:                         $uaHits")
+$rep.Add("  Jump list hits:                          $jumpHits")
+if ($Forensics) {
+  $rep.Add("  Logs recovered from shadow copies:       $shadowLogsRecovered")
+  $rep.Add("  USN journal hits:                        $usnHits")
+}
 $rep.Add("  User profile(s) checked:                 $(($userHomes | ForEach-Object { $_.Home }) -join ', ')")
 if ($kwCounts.Count -gt 0) {
   $top = ($kwCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 15 | ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ', '
@@ -542,15 +1122,53 @@ foreach ($x in $secMods) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Jar files in mods folders (.disabled = not loaded, hidden files included) ==")
 foreach ($x in $secJars) { $rep.Add($x) }
+if ($DeepJars) {
+  $rep.Add("  (metadata read from $jarsOpened jar(s); a metadata hit under a harmless filename is a renamed cheat)")
+} else {
+  $rep.Add("  (jar contents were not opened; run with -DeepJars to read mod metadata and nested jars)")
+}
 $rep.Add("")
 $rep.Add("== Installed versions ==")
 foreach ($x in $secVers) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Crash reports (loaded mod lists that survive deleted logs) ==")
+foreach ($x in $secCrash) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Names inside instances (config folders and other leftovers) ==")
+foreach ($x in $secInst) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Recycle Bin (deleted files: original path + delete time) ==")
+foreach ($x in $secBin) { $rep.Add($x) }
+if ($secBinMods.Count -gt 0) {
+  $rep.Add("  -- deleted mod jars (any name; a renamed cheat can hide here) --")
+  foreach ($x in $secBinMods) { $rep.Add($x) }
+}
+if ($secBinLogs.Count -gt 0) {
+  $rep.Add("  -- deleted logs / Minecraft folders (proof they were removed; $binLogsRecovered log(s) recovered and scanned) --")
+  foreach ($x in $secBinLogs) { $rep.Add($x) }
+}
+if ($secBinMeta.Count -gt 0) {
+  $rep.Add("  -- deleted jars whose own metadata names a cheat --")
+  foreach ($x in $secBinMeta) { $rep.Add($x) }
+}
+$rep.Add("")
+$rep.Add("== UserAssist (files/programs started from Explorer, survives deletion) ==")
+foreach ($x in $secUA) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Jump lists (recently opened files, survives deletion) ==")
+foreach ($x in $secJump) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Recent files (Windows Recent list, shortcut names and targets) ==")
 foreach ($x in $secRecent) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Prefetch (programs that were run, even if deleted later) ==")
 foreach ($x in $secPre) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Volume Shadow Copies (old snapshots of the disk) ==")
+if ($secShadow.Count -eq 0) { $rep.Add('  not checked (run with -Forensics as administrator)') } else { foreach ($x in $secShadow) { $rep.Add($x) } }
+$rep.Add("")
+$rep.Add("== NTFS change journal (created/deleted/renamed names) ==")
+if ($secUsn.Count -eq 0) { $rep.Add('  not checked (run with -Forensics as administrator)') } else { foreach ($x in $secUsn) { $rep.Add($x) } }
 if ($failed.Count -gt 0) {
   $rep.Add("")
   $rep.Add("== Could not copy ==")
@@ -588,7 +1206,7 @@ try {
 }
 
 Write-Host ''
-Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits: $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, cheat-looking files: $($nameHitList.Count)."
+Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits: $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits."
 if ($failed.Count -gt 0) { Write-Host "Warning: $($failed.Count) log file(s) could not be copied (listed at the end of the report)." -ForegroundColor Yellow }
 if ($zipOk) {
   Write-Host "Send this file: $zip"
