@@ -11,7 +11,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 - Finds logs in `.minecraft` and 20+ launchers/clients (see list below), plus portable and custom folders it can discover
 - Copies the 10 newest logs plus every `latest.log` (`.gz` files included, hidden ones too), even if the game is still running
 - Scans them for **100+ known hacked clients, cheat modules and exploit strings** (Meteor, Wurst, LiquidBounce, Vape, Rise, Sigma, Future, RusherHack, Novoline, Nursultan, Horion and many more)
-- Lists the mods each log loaded (Fabric/Quilt-style lists), the jars in mods folders and the installed versions, including hidden files, and marks flagged names
+- Lists the mods each log loaded (Fabric/Quilt lists and Forge/NeoForge `Found mod file` lines), the jars in mods folders and the installed versions, including hidden files, and marks flagged names
 - Lists cheat-looking files and folders on the PC (names only) from AppData, the user folder, Desktop, Downloads and Documents
 - Checks Windows Recent shortcuts (their names and the target paths inside) and Prefetch (Prefetch needs administrator) for cheat names
 - Writes everything to `report.txt` with a summary at the top, and zips the results so they are easy to send. If zipping fails (for example the old zip is still open), it says so and you can send the results folder instead.
@@ -19,7 +19,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 ## Usage
 
 1. Download the zip from Releases and extract it to a normal folder (not inside the zip).
-2. Double-click `RunSS.bat`. Right-click and **Run as administrator** if you also want Prefetch checked. Run it from the player's own Windows account; if you elevate to a different admin account, the tool also checks the profile of the user who is logged in.
+2. Double-click `RunSS.bat`. For Prefetch, double-click `RunSS-Admin.bat` (Windows will ask for permission) or right-click `RunSS.bat` and **Run as administrator**. Run it from the player's own Windows account; if you elevate to a different admin account, the tool also checks the profile of the user who is logged in.
 3. When it finishes, `AerionScanner_Results.zip` appears next to the script. Send that file to the staff member. If the tool says the zip could not be created, send the `AerionScanner_Results` folder instead.
 
 Inside the results zip:
@@ -29,7 +29,7 @@ Inside the results zip:
 
 Options and extra folders:
 
-- **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders.
+- **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. The search prints how long it took and can be slow on full drives.
 - **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine.
 
 ## Launchers and clients checked
@@ -42,13 +42,13 @@ If the tool is started as an administrator that is not the logged-in user, the l
 
 ## Reading the report
 
-- `[CHAT]` hits are other players talking (for example someone saying a client's name). They are leads, not proof.
+- `[CHAT]` hits are other players talking (for example someone saying a client's name). They are leads, not proof. Lines in the `<Player> message` form are counted as chat too, even if a client forgot the `[CHAT]` tag.
 - `[LOG ]` hits come from the game itself and matter more, but still need checking.
 - Hits show the matched word, so you can see why a line was flagged.
 - `FLAGGED` mods, jars and versions are matched by name only. Renamed cheats will not match.
 - Generic words like "future" or "impact" are only flagged when written like `Future Client`, `Future-2.0.jar`, `Future 1.2`, `Vape.exe` or `VAPE.EXE-1A2B3C4D.pf`. A plain word in chat does not hit them.
 - Hidden files and folders are included, so a hidden jar or log still shows up.
-- Forge and NeoForge logs do not print a mod list, so use the mods folder section for those.
+- Forge and NeoForge logs do not print a full list, but the jars named on their `Found mod file` lines are shown.
 - Mods such as freecam or xray are flagged too. They are legit mods on some servers, so check your rules.
 - Jars ending in `.disabled` were not loaded by the game.
 - A clean report does not mean a clean player. Missing or freshly deleted logs are a red flag on their own.

@@ -1,4 +1,4 @@
-# AerionScanner v1.2 - read-only Minecraft log collector + keyword scanner for screenshares.
+# AerionScanner v1.2.1 - read-only Minecraft log collector + keyword scanner for screenshares.
 # It only COPIES logs next to this script and writes a local report. Nothing is uploaded.
 # Optional: run with -Quick to skip the slower search for portable/custom launcher folders.
 
@@ -122,8 +122,13 @@ if (Test-Path -LiteralPath $extra) {
 $discovered = @()
 if (-not $Quick) {
   Write-Host 'Searching for portable / custom launcher folders (use -Quick to skip)...'
+  $searchStart = Get-Date
   $folderNames = @('.minecraft','instances','MultiMC','PolyMC','PrismLauncher','ATLauncher','GDLauncher','TLauncher','.tlauncher','HMCL','.hmcl','PCL')
-  $skip = @('Windows','$Recycle.Bin','System Volume Information','Program Files','Program Files (x86)','ProgramData','Users','Recovery','PerfLogs','$WinREAgent')
+  $skip = @(
+    'Windows','$Recycle.Bin','System Volume Information','Program Files','Program Files (x86)','ProgramData','Users',
+    'Recovery','PerfLogs','$WinREAgent','Windows.old','$SysReset','$Windows.~BT','$Windows.~WS','MSOCache','Config.Msi',
+    'node_modules','.git'
+  )
   $bases = @()
   foreach ($u in $userHomes) {
     foreach ($sub in 'Desktop','Downloads','Documents','Games') { $bases += (Join-Path $u.Home $sub) }
@@ -134,7 +139,8 @@ if (-not $Quick) {
   foreach ($b in ($bases | Sort-Object -Unique)) {
     if (Test-Path -LiteralPath $b) {
       Write-Host "  looking in $b"
-      $discovered += Get-ChildItem -LiteralPath $b -Directory -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+      # don't follow junctions/symlinks: they duplicate results and can loop
+      $discovered += Get-ChildItem -LiteralPath $b -Directory -Recurse -Depth 4 -Attributes !ReparsePoint -ErrorAction SilentlyContinue |
         Where-Object { $folderNames -contains $_.Name } | ForEach-Object { $_.FullName }
     }
   }
@@ -142,15 +148,16 @@ if (-not $Quick) {
     if (($drive.DriveType -eq 'Fixed' -or $drive.DriveType -eq 'Removable') -and $drive.IsReady) {
       $root = $drive.RootDirectory.FullName
       Write-Host "  looking on $root"
-      $top = Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue
+      $top = Get-ChildItem -LiteralPath $root -Directory -Force -Attributes !ReparsePoint -ErrorAction SilentlyContinue
       foreach ($t in $top) {
         if ($skip -contains $t.Name) { continue }
         if ($folderNames -contains $t.Name) { $discovered += $t.FullName }
-        $discovered += Get-ChildItem -LiteralPath $t.FullName -Directory -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+        $discovered += Get-ChildItem -LiteralPath $t.FullName -Directory -Recurse -Depth 3 -Attributes !ReparsePoint -ErrorAction SilentlyContinue |
           Where-Object { $folderNames -contains $_.Name } | ForEach-Object { $_.FullName }
       }
     }
   }
+  Write-Host "  search finished in $([int]((Get-Date) - $searchStart).TotalSeconds)s"
   $roots += $discovered
 }
 
@@ -223,6 +230,13 @@ function Test-Hit([string]$s) {
   return $null
 }
 
+# Player chat is usually tagged [CHAT], but some clients/mods log it as "<Player> message".
+# The lookbehind keeps Java stack traces ("at pkg.Class.<init>(...)") out.
+function Test-ChatLine([string]$line) {
+  if ($line -match '\[CHAT\]') { return $true }
+  return ($line -match '(?<![.\w])<[A-Za-z0-9_]{2,16}>\s+\S')
+}
+
 # ======================================================================
 #  3. HELPERS
 # ======================================================================
@@ -281,6 +295,10 @@ $logDirs = @(foreach ($r in $roots) {
 
 $logs = @(foreach ($d in $logDirs) {
   $label = Get-Label $d.FullName
+  # when a second user profile is scanned, keep the two users' logs apart in the report
+  if ($otherHome -and $d.FullName.StartsWith($otherHome, [StringComparison]::OrdinalIgnoreCase)) {
+    $label = "$(Split-Path $otherHome -Leaf)-$label"
+  }
   Get-ChildItem -LiteralPath $d.FullName -File -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.gz' } |
     ForEach-Object { $_ | Add-Member -NotePropertyName Instance -NotePropertyValue $label -PassThru }
@@ -323,6 +341,7 @@ foreach ($c in $copied) {
   $lines = Get-LogLines $c.Path $c.Ext
   $n = 0; $shown = 0; $fileHits = 0
   $mods = New-Object System.Collections.Generic.List[string]
+  $forgeMods = New-Object System.Collections.Generic.List[string]
   $forgeHint = $false
   foreach ($line in $lines) {
     $n++
@@ -331,10 +350,14 @@ foreach ($c in $copied) {
     if ($c.Ext -eq '.log' -and $line -match '^\t- (.+)$') {
       $mods.Add(($line -replace '^\t- ', '').Trim())
     }
+    # Forge/NeoForge name each loaded jar on a "Found mod file ..." line
+    if ($c.Ext -eq '.log' -and $line -match '(?i)Found mod file (?:.+[\\/])?([^\\/]+\.jar)') {
+      if (-not $forgeMods.Contains($matches[1])) { $forgeMods.Add($matches[1]) }
+    }
     $k = Test-Hit $line
     if ($k) {
       $fileHits++
-      $isChat = $line -match '\[CHAT\]'
+      $isChat = Test-ChatLine $line
       if ($isChat) { $chatHits++ } else { $logHits++ }
       $key = $k.ToLower()
       if ($kwCounts.ContainsKey($key)) { $kwCounts[$key]++ } else { $kwCounts[$key] = 1 }
@@ -355,8 +378,16 @@ foreach ($c in $copied) {
         $k = Test-Hit $m
         if ($k) { $flaggedMods++; $secMods.Add("     $m  <-- FLAGGED ($k)") } else { $secMods.Add("     $m") }
       }
-    } elseif ($forgeHint) {
-      $secMods.Add("  -- $($c.Name): Forge/NeoForge log, which does not print a mod list. Check the mods folder section.")
+    }
+    if ($forgeMods.Count -gt 0) {
+      $secMods.Add("  -- $($c.Name) ($($forgeMods.Count) mod jars named in a Forge/NeoForge log)")
+      foreach ($m in $forgeMods) {
+        $k = Test-Hit $m
+        if ($k) { $flaggedMods++; $secMods.Add("     $m  <-- FLAGGED ($k)") } else { $secMods.Add("     $m") }
+      }
+    }
+    if ($mods.Count -eq 0 -and $forgeMods.Count -eq 0 -and $forgeHint) {
+      $secMods.Add("  -- $($c.Name): Forge/NeoForge log with no mod list. Check the mods folder section.")
     }
   }
 }
@@ -471,7 +502,7 @@ if ($secLaunch.Count -eq 0) { $secLaunch.Add('  none of the known launcher folde
 #  6. REPORT
 # ======================================================================
 $rep = New-Object System.Collections.Generic.List[string]
-$rep.Add("AerionScanner v1.2 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+$rep.Add("AerionScanner v1.2.1 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
 $rep.Add("A keyword hit is a LEAD, not proof. Chat lines are other people talking, check them by hand.")
 $rep.Add("Matches are by name only, so renamed cheats will not show. A clean report does not mean a clean player.")
 $rep.Add("Paths in this report include your Windows username. Remove personal paths before posting it publicly.")
@@ -506,7 +537,7 @@ $rep.Add("")
 $rep.Add("== Keyword hits in logs ==")
 foreach ($x in $secHits) { $rep.Add($x) }
 $rep.Add("")
-$rep.Add("== Loaded mods (Fabric/Quilt-style lists in logs) ==")
+$rep.Add("== Loaded mods (Fabric/Quilt lists and Forge/NeoForge log lines) ==")
 foreach ($x in $secMods) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Jar files in mods folders (.disabled = not loaded, hidden files included) ==")
