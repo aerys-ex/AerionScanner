@@ -1,5 +1,6 @@
 AerionScanner_Results/
 AerionScanner_Results.zip
 *.zip.tmp
+SHA256SUMS.txt
 extra_roots.txt
 *.zip
