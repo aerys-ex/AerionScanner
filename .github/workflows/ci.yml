@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint-and-selftest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell lint (parse + analyzer errors)
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -ErrorAction Stop
+          $results = @(Invoke-ScriptAnalyzer -Path ./AerionScanner.ps1 -Severity Error)
+          $results | Format-Table -AutoSize
+          if ($results.Count -gt 0) {
+            Write-Error "$($results.Count) analyzer error(s) in AerionScanner.ps1"
+            exit 1
+          }
+
+      - name: Self-test (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          & .\AerionScanner.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit 1 }

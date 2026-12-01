@@ -14,6 +14,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 - Lists the mods each log loaded (Fabric/Quilt lists and Forge/NeoForge `Found mod file` lines), the jars in mods folders and the installed versions, including hidden files, and marks flagged names
 - Lists cheat-looking files and folders on the PC (names only) from AppData, the user folder, Desktop, Downloads and Documents
 - Checks Windows Recent shortcuts (their names and the target paths inside) and Prefetch (Prefetch needs administrator) for cheat names
+- Checks the **running `java`/`javaw` command line** (`-javaagent`, custom mods paths) and `launcher_profiles.json` (last launched version + java args) - things no log or deleted folder can hide
 - **Keeps looking after the player deletes things:**
   - `crash-reports\` - Forge/Fabric write the loaded mod list there, so a deleted `logs\` folder is often replaced by a crash report
   - `config\`, `.vape\`, screenshots and the rest of each instance - client config folders and leftovers are listed even when `logs\` is gone
@@ -21,7 +22,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
   - **UserAssist** - the Explorer launch history (ROT13 paths, run counts, last run), including entries whose file no longer exists
   - **Jump lists** - recently opened file paths, which survive deleting the file
   - Instances are found from `mods\`, `versions\` or `crash-reports\` too, not only from `logs\`, so deleting the logs does not hide the rest
-- Writes everything to `report.txt` with a summary at the top, and zips the results so they are easy to send. If zipping fails (for example the old zip is still open), it says so and you can send the results folder instead.
+- Writes everything to `report.txt` with a summary at the top plus the tool version, script SHA-256, computer name and run start/end time, so staff can tell which build produced it. Results are zipped as `AerionScanner_Results_<PC>_<date>.zip` so several players' reports don't collide. If zipping fails (for example an old zip is still open), it says so and you can send the results folder instead.
 
 ### Maximum-evidence switches
 
@@ -35,7 +36,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 1. Download the zip from Releases and extract it to a normal folder (not inside the zip).
 2. Double-click `RunSS.bat` for the normal checks (it also turns on `-DeepJars`). For Prefetch, double-click `RunSS-Admin.bat` (Windows will ask for permission) or right-click `RunSS.bat` and **Run as administrator**. For the deleted-file checks that need administrator, double-click `RunSS-Forensics.bat`. Run it from the player's own Windows account; if you elevate to a different admin account, the tool also checks the profile of the user who is logged in and the loaded `HKEY_USERS` history.
-3. When it finishes, `AerionScanner_Results.zip` appears next to the script. Send that file to the staff member. If the tool says the zip could not be created, send the `AerionScanner_Results` folder instead.
+3. When it finishes, `AerionScanner_Results_<PC>_<date>.zip` appears next to the script. Send that file to the staff member. If the tool says the zip could not be created, send the `AerionScanner_Results` folder instead.
 
 Inside the results zip:
 
@@ -48,6 +49,7 @@ Options and extra folders:
 - **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. The search prints how long it took and can be slow on full drives.
 - **Deep jar metadata:** add `-DeepJars`.
 - **Admin forensics:** add `-Forensics` (or use `RunSS-Forensics.bat`).
+- **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push.
 - **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine.
 
 ## Launchers and clients checked
@@ -72,6 +74,10 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - **Recycle Bin** hits show the original full path and the deletion time. A deleted jar under `mods\` is listed even when its name is not a known cheat, because a renamed cheat can hide there. A deleted `logs\` folder, `latest.log` or whole `.minecraft` folder is listed under "deleted logs / Minecraft folders" - that is direct evidence things were removed. If the deleted log is still in the bin (`$R...`), it is copied and scanned normally.
 - **UserAssist** shows files/programs opened from Explorer, with run count and last run. `[path no longer exists]` means the entry outlived the file. Run counts are often 0 on Windows 10/11; the timestamp is the useful part.
 - **Jump lists** show recently opened file paths, including files that were later deleted.
+- **Running java processes** shows the `java`/`javaw` command line. `-javaagent:`, a `mods`/jar path outside `.minecraft`, or a cheat name in that line is a strong lead; it is the only section that can catch injection that never touched a log. If it says the command line is not readable, the process belongs to another user - run as administrator.
+- **Launcher profiles** shows `lastVersionId`, `lastUsed` and `javaArgs` for each profile in `launcher_profiles.json`, i.e. what the launcher itself started and with which arguments.
+- **Paths that could not be read** is not noise. "no mods folders found" means the folder was missing; a path listed here means the tool was not allowed to look (access denied, locked, or another user's Recycle Bin without administrator). Treat it as unknown, not clean. Long lists and large logs are capped, and every capped list says how many entries it did not show.
+- The report header identifies the run: computer name, user, tool version, script SHA-256, start/end time and flags. Staff can compare the hash with the release to confirm the script was not modified.
 - **Shadow copies / USN journal** only appear with `-Forensics`. Shadow copies can give you the actual deleted `latest.log`; the USN journal gives file names and whether they were created, deleted or renamed, but not full paths or file contents.
 - A clean report does not mean a clean player. Missing or freshly deleted logs are a red flag on their own.
 - `report.txt` contains full file paths with your Windows username. Remove personal paths before posting it publicly.
@@ -81,6 +87,8 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - Detection is mostly by name. A cheat jar renamed to a normal mod name is invisible unless `-DeepJars` is used, and even then only if its metadata still contains a flagged word.
 - The Recycle Bin always keeps the original path and deletion time. The deleted file itself is only there until the bin is emptied, so a wiped bin leaves only the records (or nothing).
 - UserAssist and jump lists only cover things opened through Explorer; mods loaded by a launcher normally never appear there.
+- The process section only sees `java`/`javaw` that is **running at scan time**. A cheat injected after the scan, or a process started under another user, is not visible; the command line can also be hidden by a player who closes the game first.
+- Paths under "could not be read" are unknown, not clean. Other users' Recycle Bins, Prefetch and the USN journal need administrator, and an installed tool cannot override a folder ACL the player set.
 - Prefetch records executables, not jars. A jar cheat shows up as `JAVAW.EXE-*.pf`, which proves Java ran, not which jar ran.
 - The USN journal stores file names only, is capped at 500 related records per drive, and can be disabled or overwritten on a busy disk.
 - Shadow copies exist only if System Restore or a backup tool made them. If there are none, deleted logs cannot be recovered by this tool.
@@ -91,7 +99,7 @@ If the tool is started as an administrator that is not the logged-in user, the l
 
 - Everything stays on the PC it runs on. There are no network calls and nothing is uploaded.
 - The script only reads and copies files. It never deletes, edits, or uploads game files, and it never writes to the registry.
-- It never opens jar contents unless `-DeepJars` is used; otherwise it only lists jar names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), crash reports, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
+- It never opens jar contents unless `-DeepJars` is used; otherwise it only lists jar names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), crash reports, `launcher_profiles.json` (profile names, last version, java args), the command line of running `java`/`javaw` processes, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
 - `-DeepJars` additionally opens jars, but only reads their metadata entries and the names of nested jars. It does not copy jar contents into the results. Run the `.ps1` without `-DeepJars` if you want names-only collection.
 - `-Forensics` additionally reads shadow copies and the USN journal. Both are read-only.
 - Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to staff you trust, and never post real logs publicly.
