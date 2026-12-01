@@ -60,8 +60,6 @@ If the tool is started as an administrator that is not the logged-in user, the l
 
 ## Reading the report
 
-- `[CHAT]` hits are other players talking (for example someone saying a client's name). They are leads, not proof. Lines in the `<Player> message` form are counted as chat too, even if a client forgot the `[CHAT]` tag.
-- `[LOG ]` hits come from the game itself and matter more, but still need checking.
 - Hits show the matched word, so you can see why a line was flagged.
 - `FLAGGED` mods, jars and versions are matched by name only. Renamed cheats will not match unless you use `-DeepJars`.
 - With `-DeepJars`, a line like `metadata: Meteor Client <-- FLAGGED ... [renamed jar]` means the file was called something harmless but its own metadata names a cheat.

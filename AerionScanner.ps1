@@ -1,4 +1,4 @@
-# AerionScanner v1.3.0 - read-only Minecraft log + deleted-evidence collector for screenshares.
+# AerionScanner v1.3.1 - read-only Minecraft log + deleted-evidence collector for screenshares.
 # It only COPIES/READS files on this PC and writes a local report. Nothing is uploaded.
 #
 #   -Quick     skip the slow search for portable / custom launcher folders
@@ -272,13 +272,6 @@ function Test-Hit([string]$s) {
   $m = $rx.Match($s)
   if ($m.Success) { return $m.Groups[1].Value }
   return $null
-}
-
-# Player chat is usually tagged [CHAT], but some clients/mods log it as "<Player> message".
-# The lookbehind keeps Java stack traces ("at pkg.Class.<init>(...)") out.
-function Test-ChatLine([string]$line) {
-  if ($line -match '\[CHAT\]') { return $true }
-  return ($line -match '(?<![.\w])<[A-Za-z0-9_]{2,16}>\s+\S')
 }
 
 # ======================================================================
@@ -640,7 +633,7 @@ if ($binHits -eq 0) { $secBin.Add("  no known cheat names found ($binChecked del
 # ======================================================================
 Write-Host "Scanning $($copied.Count) copied log file(s)..."
 $kwCounts = @{}
-$logHits = 0; $chatHits = 0
+$logHits = 0
 $secHits = New-Object System.Collections.Generic.List[string]
 $secMods = New-Object System.Collections.Generic.List[string]
 $flaggedMods = 0
@@ -667,15 +660,13 @@ foreach ($c in $copied) {
     $k = Test-Hit $line
     if ($k) {
       $fileHits++
-      $isChat = Test-ChatLine $line
-      if ($isChat) { $chatHits++ } else { $logHits++ }
+      $logHits++
       $key = $k.ToLower()
       if ($kwCounts.ContainsKey($key)) { $kwCounts[$key]++ } else { $kwCounts[$key] = 1 }
       if ($shown -lt 50) {
         $shown++
-        $tag = if ($isChat) { 'CHAT' } else { 'LOG ' }
         $txt = $line.Trim(); if ($txt.Length -gt 220) { $txt = $txt.Substring(0, 220) + '...' }
-        $secHits.Add("  [$tag] $($c.Name):$n  (match: $k)  $txt")
+        $secHits.Add("  $($c.Name):$n  (match: $k)  $txt")
       }
     }
   }
@@ -1068,8 +1059,8 @@ if ($secLaunch.Count -eq 0) { $secLaunch.Add('  none of the known launcher folde
 #  6. REPORT
 # ======================================================================
 $rep = New-Object System.Collections.Generic.List[string]
-$rep.Add("AerionScanner v1.3.0 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-$rep.Add("A keyword hit is a LEAD, not proof. Chat lines are other people talking, check them by hand.")
+$rep.Add("AerionScanner v1.3.1 report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+$rep.Add("A keyword hit is a LEAD, not proof. Check every hit by hand.")
 $rep.Add("Names catch most cheats; -DeepJars also reads jar metadata for renamed ones. A clean report does not mean a clean player.")
 $rep.Add("Paths in this report include your Windows username. Remove personal paths before posting it publicly.")
 $rep.Add("")
@@ -1078,8 +1069,7 @@ if ($otherHome) {
   $rep.Add("")
 }
 $rep.Add("== SUMMARY (checked against $keywordTotal client/module/exploit names) ==")
-$rep.Add("  Log hits from the game (most important): $logHits")
-$rep.Add("  Chat hits (other players talking):       $chatHits")
+$rep.Add("  Log hits:                                $logHits")
 $rep.Add("  Flagged loaded mods:                     $flaggedMods")
 $rep.Add("  Flagged jars in mods folders:            $flaggedJars")
 $rep.Add("  Flagged version folders:                 $flaggedVers")
@@ -1206,7 +1196,7 @@ try {
 }
 
 Write-Host ''
-Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits: $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits."
+Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits."
 if ($failed.Count -gt 0) { Write-Host "Warning: $($failed.Count) log file(s) could not be copied (listed at the end of the report)." -ForegroundColor Yellow }
 if ($zipOk) {
   Write-Host "Send this file: $zip"
