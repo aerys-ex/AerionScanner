@@ -13,6 +13,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 - Scans them for **100+ known hacked clients, cheat modules and exploit strings** (Meteor, Wurst, LiquidBounce, Vape, Rise, Sigma, Future, RusherHack, Novoline, Nursultan, Horion and many more)
 - Tags every log hit as **`[LOG]`** (the game/mod wrote the line) or **`[CHAT]`** (a player typed it), and counts them separately. Chat is usually another player talking, so it is a lead about what was discussed, not proof that the scanned player cheated.
 - Lists the mods each log loaded (Fabric/Quilt lists and Forge/NeoForge `Found mod file` lines), the jars in mods folders and the installed versions, including hidden files, and marks flagged names
+- Inspects **resource packs** (zip or folder) by content instead of name: it measures whether normally solid blocks such as stone, deepslate, dirt or netherrack were made see-through, and whether a block model was emptied to hide it. Fullbright and glowing-ore packs change brightness, not opacity, so they are allowed and are not flagged.
 - Lists cheat-looking files and folders on the PC (names only) from AppData, the user folder, Desktop, Downloads and Documents
 - Checks Windows Recent shortcuts (their names and the target paths inside) and Prefetch (Prefetch needs administrator) for cheat names
 - Checks the **running `java`/`javaw` command line** (`-javaagent`, custom mods paths) and `launcher_profiles.json` (last launched version + java args) - things no log or deleted folder can hide
@@ -27,7 +28,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 ### Maximum-evidence switches
 
-- `-DeepJars` opens each jar in the mods folders and reads only its metadata (`fabric.mod.json`, `mods.toml`, `mcmod.info`) plus the names of jars nested inside it. This catches a cheat that was renamed to `OptiFine_1.20.1.jar` and jar-in-jar cheats that never appear in the mods folder.
+- `-DeepJars` opens each jar in the mods folders and reads only its metadata (`fabric.mod.json`, `mods.toml`, `mcmod.info`), the **class package names** inside it, `META-INF/MANIFEST.MF` (a `Premain-Class`/`Agent-Class` means a Java agent), and the names of jars nested anywhere inside it. It also inspects **resource packs** by content. This catches a cheat renamed to `OptiFine_1.20.1.jar`, a cheat whose metadata was edited to look harmless, a jar injected with `-javaagent`, jar-in-jar cheats, and an xray resource pack that was renamed.
 - `-Forensics` (administrator) additionally:
   - reads old **Volume Shadow Copies** and copies any older `logs\` it finds into the results, and lists their `mods\` jars
   - reads the **NTFS USN change journal** for file names that were created, deleted or renamed (names only; the journal does not store full paths)
@@ -41,14 +42,14 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 Inside the results zip:
 
-- `report.txt` - summary, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, versions, crash reports, config names, Recycle Bin, UserAssist, jump lists, Recent and Prefetch
+- `report.txt` - summary, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, Recycle Bin, UserAssist, jump lists, Recent and Prefetch
 - `logs\` - copies of the collected logs (including any recovered from the Recycle Bin or a shadow copy)
 - `crash-reports\` - copies of the newest crash reports from each instance
 
 Options and extra folders:
 
 - **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. The search prints how long it took and can be slow on full drives.
-- **Deep jar metadata:** add `-DeepJars`.
+- **Deep jar and pack inspection:** add `-DeepJars` (metadata, class packages, Java-agent manifests, nested jars and resource-pack transparency).
 - **Admin forensics:** add `-Forensics` (or use `RunSS-Forensics.bat`).
 - **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push.
 - **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine.
@@ -64,8 +65,10 @@ If the tool is started as an administrator that is not the logged-in user, the l
 ## Reading the report
 
 - Hits show the matched word, so you can see why a line was flagged.
-- `FLAGGED` mods, jars and versions are matched by name only. Renamed cheats will not match unless you use `-DeepJars`.
+- `FLAGGED` mods, jars and versions are matched by name. Renamed cheats are caught with `-DeepJars`, which reads metadata, class package names and the Java-agent manifest.
 - With `-DeepJars`, a line like `metadata: Meteor Client <-- FLAGGED ... [renamed jar]` means the file was called something harmless but its own metadata names a cheat.
+- **Resource packs** are judged by content, never by name. `POSSIBLE XRAY ... (block made see-through)` means a normally solid block (stone, deepslate, dirt, netherrack, ...) is almost fully transparent in that pack. Fullbright and glowing-ore packs change brightness, not opacity, so they are not flagged.
+- `class package: ...` and `Java agent: ...` are stronger than a filename: the first survives a renamed jar and edited metadata, the second means the code was launched with `-javaagent` rather than loaded as a normal mod.
 - Generic words like "future" or "impact" are only flagged when written like `Future Client`, `Future-2.0.jar`, `Future 1.2`, `Vape.exe` or `VAPE.EXE-1A2B3C4D.pf`. A plain word in chat does not hit them.
 - Hidden files and folders are included, so a hidden jar or log still shows up.
 - Forge and NeoForge logs do not print a full list, but the jars named on their `Found mod file` lines are shown.
@@ -85,7 +88,8 @@ If the tool is started as an administrator that is not the logged-in user, the l
 
 ## Limits (read this before accusing anyone)
 
-- Detection is mostly by name. A cheat jar renamed to a normal mod name is invisible unless `-DeepJars` is used, and even then only if its metadata still contains a flagged word.
+- Detection is mostly by name. `-DeepJars` reads jar metadata, class packages, manifests and resource packs, but a cheat with a custom package name, a recompiled client, or a pack that brightens ores instead of clearing stone can still evade these checks.
+- The resource-pack check looks at standard solid blocks and emptied `models/block` files only. A custom xray **shader** (`shaderpacks\`) or a pack that hides blocks another way is not detected. A PvP pack that clears stone or foliage is reported as a lead; check whether it is actually a PvP pack before calling it an xray.
 - The Recycle Bin always keeps the original path and deletion time. The deleted file itself is only there until the bin is emptied, so a wiped bin leaves only the records (or nothing).
 - UserAssist and jump lists only cover things opened through Explorer; mods loaded by a launcher normally never appear there.
 - The process section only sees `java`/`javaw` that is **running at scan time**. A cheat injected after the scan, or a process started under another user, is not visible; the command line can also be hidden by a player who closes the game first.
@@ -100,8 +104,8 @@ If the tool is started as an administrator that is not the logged-in user, the l
 
 - Everything stays on the PC it runs on. There are no network calls and nothing is uploaded.
 - The script only reads and copies files. It never deletes, edits, or uploads game files, and it never writes to the registry.
-- It never opens jar contents unless `-DeepJars` is used; otherwise it only lists jar names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), crash reports, `launcher_profiles.json` (profile names, last version, java args), the command line of running `java`/`javaw` processes, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
-- `-DeepJars` additionally opens jars, but only reads their metadata entries and the names of nested jars. It does not copy jar contents into the results. Run the `.ps1` without `-DeepJars` if you want names-only collection.
+- It never opens jar or pack contents unless `-DeepJars` is used; otherwise it only lists names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), crash reports, `launcher_profiles.json` (profile names, last version, java args), the command line of running `java`/`javaw` processes, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
+- `-DeepJars` additionally opens jars (metadata, class entry names, `MANIFEST.MF`) and resource-pack zips (a small set of block textures, to measure transparency). It does not copy jar or pack contents into the results. Run the `.ps1` without `-DeepJars` if you want names-only collection.
 - `-Forensics` additionally reads shadow copies and the USN journal. Both are read-only.
 - Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to staff you trust, and never post real logs publicly.
 - Read `AerionScanner.ps1` before running it. It is plain PowerShell.

@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference    = 'SilentlyContinue'
 
-$version    = 'v1.3.2'
+$version    = 'v1.4.0'
 $runStart   = Get-Date
 $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
 $scriptHash = 'unavailable'
@@ -381,9 +381,17 @@ function Get-LogLines($path, $ext, [int]$maxLines = 300000) {
 # -DeepJars: read the metadata a mod declares about itself (mod id / display name) and the names
 # of jars packed inside it. This catches a cheat jar that was renamed to look harmless, and
 # jar-in-jar cheats that never appear in the mods folder. Only metadata entries are read.
+# Class package names used by well-known cheat clients. Entry names survive a renamed file
+# and even a stripped or edited mod metadata file, so they beat the filename as evidence.
+$cheatPackages = '(?i)(?:^|/)(?:meteordevelopment|wurstclient|net/wurstclient|org/liquidbounce|liquidbounce|novoline|rusherhack|nursultan|horion)(?:/|$)'
+
 function Get-JarMeta([string]$jar) {
   $ids    = New-Object System.Collections.Generic.List[string]
   $nested = New-Object System.Collections.Generic.List[string]
+  $classHits = New-Object System.Collections.Generic.List[string]
+  $agent = ''
+  $hasClasses = $false
+  $hasMeta = $false
   $grab = {
     param($txt, $list)
     if (-not $txt) { return }
@@ -404,6 +412,20 @@ function Get-JarMeta([string]$jar) {
       $innerCount = 0
       foreach ($e in $z.Entries) {
         $n = $e.FullName
+        if ($n -match '(?i)\.class$') { $hasClasses = $true }
+
+        # A Java agent (Premain-Class) is launched with -javaagent, not loaded as a mod.
+        # Legitimate Minecraft mods essentially never set this.
+        if ($n -match '(?i)^META-INF[\\/]MANIFEST\.MF$' -and $e.Length -le 256KB) {
+          $sr = New-Object IO.StreamReader($e.Open())
+          try { $mtxt = $sr.ReadToEnd() } finally { $sr.Dispose() }
+          $am = [regex]::Match($mtxt, '(?im)^\s*(Premain-Class|Agent-Class|Launcher-Agent-Class)\s*:\s*(\S+)')
+          if ($am.Success) { $agent = "$($am.Groups[1].Value): $($am.Groups[2].Value)" }
+        }
+        if (($n -match $cheatPackages) -and $classHits.Count -lt 10) {
+          $pm = [regex]::Match($n, $cheatPackages)
+          $classHits.Add("$($pm.Groups[1].Value): $n")
+        }
         if ($n -match '(?i)^META-INF[\\/]jars[\\/].+\.jar$') {
           $nested.Add([IO.Path]::GetFileName($n))
           # one level deeper: a nested jar can be renamed too
@@ -427,7 +449,13 @@ function Get-JarMeta([string]$jar) {
           }
           continue
         }
+        # jar-in-jar outside META-INF/jars (Forge jarjar, cheat loaders): list the name only
+        if ($n -match '(?i)\.jar$') {
+          $nested.Add([IO.Path]::GetFileName($n))
+          continue
+        }
         if ($n -match '(?i)^(fabric\.mod\.json|quilt\.mod\.json|mcmod\.info|META-INF[\\/](neoforge\.)?mods\.toml)$') {
+          $hasMeta = $true
           if ($e.Length -gt 1MB) { continue }
           $sr = New-Object IO.StreamReader($e.Open())
           try { $txt = $sr.ReadToEnd() } finally { $sr.Dispose() }
@@ -436,7 +464,14 @@ function Get-JarMeta([string]$jar) {
       }
     } finally { $z.Dispose() }
   } catch {}
-  return [pscustomobject]@{ Ids = @($ids | Sort-Object -Unique); Nested = @($nested | Sort-Object -Unique) }
+  return [pscustomobject]@{
+    Ids        = @($ids | Sort-Object -Unique)
+    Nested     = @($nested | Sort-Object -Unique)
+    ClassHits  = @($classHits | Sort-Object -Unique)
+    Agent      = $agent
+    HasClasses = $hasClasses
+    HasMeta    = $hasMeta
+  }
 }
 
 # Parse a Recycle Bin $I record. v2 stores a fixed header and the original path as UTF-16.
@@ -461,6 +496,138 @@ function Read-RecycleInfo([string]$path) {
     }
     return [pscustomobject]@{ Path = $orig; Deleted = $when; Bytes = $bytes }
   } catch { return $null }
+}
+
+# Blocks an xray pack has to make see-through. Fullbright and glowing-ore packs are allowed
+# and are deliberately NOT judged: they change how a block looks, not whether it is opaque.
+$seeThroughKeys = @('stone','deepslate','netherrack','dirt','andesite','diorite','granite','tuff','calcite','blackstone','basalt','end_stone','gravel','nether_gold_ore','nether_quartz_ore')
+
+# Share of fully transparent pixels in a PNG. Returns $null when the image cannot be read.
+function Get-PngAlphaShare($stream) {
+  try {
+    if (-not ('System.Drawing.Bitmap' -as [type])) { Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue }
+    $ms = New-Object IO.MemoryStream
+    try {
+      $stream.CopyTo($ms)
+      $ms.Position = 0
+      $bmp = New-Object System.Drawing.Bitmap($ms)
+      try {
+        $w = $bmp.Width; $h = $bmp.Height
+        if ($w -le 0 -or $h -le 0) { return $null }
+        # Draw straight into a 64x64 32bpp bitmap: a 512px or 4096px texture costs the same
+        # to sample, and GetPixel per point is far too slow.
+        $sw = [Math]::Min(64, $w); $sh = [Math]::Min(64, $h)
+        $b32 = [System.Drawing.Bitmap]::new($sw, $sh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        try {
+          $g = [System.Drawing.Graphics]::FromImage($b32)
+          try {
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+            $g.DrawImage($bmp, (New-Object System.Drawing.Rectangle(0, 0, $sw, $sh)))
+          } finally { $g.Dispose() }
+          $rect = New-Object System.Drawing.Rectangle(0, 0, $sw, $sh)
+          $data = $b32.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+          try {
+            $stride = $data.Stride
+            $bytes = New-Object byte[] ($stride * $sh)
+            [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+          } finally { $b32.UnlockBits($data) }
+          $total = 0; $clear = 0
+          for ($y = 0; $y -lt $sh; $y++) {
+            $row = $y * $stride
+            for ($x = 0; $x -lt $sw; $x++) {
+              $total++
+              if ($bytes[$row + $x * 4 + 3] -lt 16) { $clear++ }
+            }
+          }
+        } finally { $b32.Dispose() }
+        if ($total -eq 0) { return $null }
+        return [pscustomobject]@{ Width = $w; Height = $h; Pct = [int][Math]::Round(100 * $clear / $total) }
+      } finally { $bmp.Dispose() }
+    } finally { $ms.Dispose() }
+  } catch { return $null }
+}
+
+function Get-PackDesc([string]$txt) {
+  if (-not $txt) { return '' }
+  $m = [regex]::Match($txt, '(?i)"description"\s*:\s*"([^"]{1,120})"')
+  if ($m.Success) { return $m.Groups[1].Value }
+  $m = [regex]::Match($txt, '(?i)"text"\s*:\s*"([^"]{1,120})"')
+  if ($m.Success) { return $m.Groups[1].Value }
+  return ''
+}
+
+# Read one resource pack (zip or folder). The name is never trusted; only contents are judged.
+function Get-PackReport([string]$path, [bool]$isDir) {
+  $res = [pscustomobject]@{
+    Name        = [IO.Path]::GetFileName($path)
+    Desc        = ''
+    IsPack      = $false
+    BlockTextures = 0
+    SeeThrough  = New-Object System.Collections.Generic.List[string]
+    Hidden      = New-Object System.Collections.Generic.List[string]
+    Error       = ''
+  }
+  $limit = 8MB
+  try {
+    if (-not ('System.IO.Compression.ZipArchive' -as [type])) {
+      Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+      Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
+    }
+    if ($isDir) {
+      $bd = Join-Path $path 'assets\minecraft\textures\block'
+      if (Test-Path -LiteralPath $bd) {
+        $pngs = @(Get-ChildItem -LiteralPath $bd -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '(?i)^\.png$' })
+        $res.BlockTextures = $pngs.Count
+        foreach ($k in $seeThroughKeys) {
+          $f = $pngs | Where-Object { $_.BaseName -ieq $k } | Select-Object -First 1
+          if (-not $f -or $f.Length -gt $limit) { continue }
+          $fs = [IO.File]::OpenRead($f.FullName)
+          try { $a = Get-PngAlphaShare $fs } finally { $fs.Dispose() }
+          if ($a -and $a.Pct -ge 80) { $res.SeeThrough.Add("$k.png  $($a.Pct)% transparent") }
+        }
+        foreach ($k in $seeThroughKeys) {
+          $mf = Join-Path $path ("assets\minecraft\models\block\{0}.json" -f $k)
+          if (Test-Path -LiteralPath $mf) {
+            $t = Get-Content -LiteralPath $mf -Raw -ErrorAction SilentlyContinue
+            if ($t -and $t -match '"elements"\s*:\s*\[\s*\]') { $res.Hidden.Add("$k.json has an empty elements list (block hidden)") }
+          }
+        }
+      }
+      $mc = Join-Path $path 'pack.mcmeta'
+      if (Test-Path -LiteralPath $mc) {
+        $res.IsPack = $true
+        $res.Desc = Get-PackDesc ((Get-Content -LiteralPath $mc -Raw -ErrorAction SilentlyContinue))
+      }
+    } else {
+      $z = [IO.Compression.ZipFile]::OpenRead($path)
+      try {
+        $entries = @($z.Entries)
+        $res.BlockTextures = @($entries | Where-Object { $_.FullName -match '(?i)^assets/minecraft/textures/block/.+\.png$' }).Count
+        foreach ($k in $seeThroughKeys) {
+          $e = $entries | Where-Object { $_.FullName -imatch ('^assets/minecraft/textures/block/' + [regex]::Escape($k) + '\.png$') } | Select-Object -First 1
+          if (-not $e -or $e.Length -gt $limit) { continue }
+          $s = $e.Open()
+          try { $a = Get-PngAlphaShare $s } finally { $s.Dispose() }
+          if ($a -and $a.Pct -ge 80) { $res.SeeThrough.Add("$k.png  $($a.Pct)% transparent") }
+        }
+        foreach ($k in $seeThroughKeys) {
+          $e = $entries | Where-Object { $_.FullName -ieq ("assets/minecraft/models/block/{0}.json" -f $k) } | Select-Object -First 1
+          if (-not $e -or $e.Length -gt 256KB) { continue }
+          $sr = New-Object IO.StreamReader($e.Open())
+          try { $t = $sr.ReadToEnd() } finally { $sr.Dispose() }
+          if ($t -match '"elements"\s*:\s*\[\s*\]') { $res.Hidden.Add("$k.json has an empty elements list (block hidden)") }
+        }
+        $e = $entries | Where-Object { $_.FullName -ieq 'pack.mcmeta' } | Select-Object -First 1
+        if ($e -and $e.Length -le 64KB) {
+          $res.IsPack = $true
+          $sr = New-Object IO.StreamReader($e.Open())
+          try { $res.Desc = Get-PackDesc ($sr.ReadToEnd()) } finally { $sr.Dispose() }
+        }
+      } finally { $z.Dispose() }
+    }
+  } catch { $res.Error = $_.Exception.Message }
+  return $res
 }
 
 # -SelfTest runs the detection and parsing code against built-in fixtures. No user files are read.
@@ -517,6 +684,63 @@ function Invoke-SelfTest {
     Assert-True 'nested jar name is read' ($meta.Nested -contains 'renamed.jar')
     Assert-True 'nested jar metadata is read' ($meta.Ids -contains 'wurst')
     Assert-True 'renamed jar metadata is flagged' ((Test-Hit 'meteor-client') -ne $null)
+
+    # mod-side: cheat class package, java-agent manifest, classes with no mod metadata
+    $cj = Join-Path $tmp 'renamed_mod.jar'
+    $oz = [System.IO.Compression.ZipFile]::Open($cj, [System.IO.Compression.ZipArchiveMode]::Create)
+    $oz.CreateEntry('meteordevelopment/meteorclient/MeteorClient.class').Open().Dispose()
+    $oz.Dispose()
+    $cm = Get-JarMeta $cj
+    Assert-True 'cheat class package is detected' ($cm.ClassHits.Count -ge 1)
+    Assert-True 'jar with classes but no mod metadata is noted' ($cm.HasClasses -and -not $cm.HasMeta)
+
+    $aj = Join-Path $tmp 'agent.jar'
+    $oz = [System.IO.Compression.ZipFile]::Open($aj, [System.IO.Compression.ZipArchiveMode]::Create)
+    $sw = New-Object IO.StreamWriter($oz.CreateEntry('META-INF/MANIFEST.MF').Open())
+    $sw.Write("Manifest-Version: 1.0`r`nPremain-Class: evil.Agent`r`n"); $sw.Dispose()
+    $oz.Dispose()
+    $am = Get-JarMeta $aj
+    Assert-True 'java agent manifest is detected' ($am.Agent -ne '')
+
+    # pack-side: only see-through blocks are judged; brightness changes are allowed
+    Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+    $makePng = {
+      param($file, $alpha)
+      $bmp = [System.Drawing.Bitmap]::new(16, 16, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.Clear([System.Drawing.Color]::FromArgb($alpha, 120, 120, 120)); $g.Dispose()
+      $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    }
+    $tp = Join-Path $tmp 'transparent.png'; & $makePng $tp 0
+    $op = Join-Path $tmp 'opaque.png'; & $makePng $op 255
+
+    $packX = Join-Path $tmp 'xray_pack.zip'
+    $oz = [System.IO.Compression.ZipFile]::Open($packX, [System.IO.Compression.ZipArchiveMode]::Create)
+    $sw = New-Object IO.StreamWriter($oz.CreateEntry('pack.mcmeta').Open())
+    $sw.Write('{"pack":{"pack_format":15,"description":"vanilla tweaks"}}'); $sw.Dispose()
+    $s = $oz.CreateEntry('assets/minecraft/textures/block/stone.png').Open()
+    $b = [IO.File]::ReadAllBytes($tp); $s.Write($b, 0, $b.Length); $s.Dispose()
+    $oz.Dispose()
+    $xr = Get-PackReport $packX $false
+    Assert-True 'see-through stone is detected in a renamed pack' ($xr.SeeThrough.Count -ge 1)
+
+    $packN = Join-Path $tmp 'normal_pack.zip'
+    $oz = [System.IO.Compression.ZipFile]::Open($packN, [System.IO.Compression.ZipArchiveMode]::Create)
+    foreach ($nm in @('stone', 'diamond_ore')) {
+      $s = $oz.CreateEntry("assets/minecraft/textures/block/$nm.png").Open()
+      $b = [IO.File]::ReadAllBytes($op); $s.Write($b, 0, $b.Length); $s.Dispose()
+    }
+    $oz.Dispose()
+    $nr = Get-PackReport $packN $false
+    Assert-True 'opaque fullbright/glowing-ore pack is not flagged' ($nr.SeeThrough.Count -eq 0)
+
+    $packH = Join-Path $tmp 'hidden_model.zip'
+    $oz = [System.IO.Compression.ZipFile]::Open($packH, [System.IO.Compression.ZipArchiveMode]::Create)
+    $sw = New-Object IO.StreamWriter($oz.CreateEntry('assets/minecraft/models/block/stone.json').Open())
+    $sw.Write('{"elements":[]}'); $sw.Dispose()
+    $oz.Dispose()
+    $hr = Get-PackReport $packH $false
+    Assert-True 'empty block model in a pack is detected' ($hr.Hidden.Count -ge 1)
 
     # Recycle Bin $I v2 record parser
     $p = 'C:\Games\.minecraft\mods\Vape.jar'
@@ -775,6 +999,14 @@ foreach ($rb in $binDirs) {
               }
             }
           }
+          foreach ($ch in $meta.ClassHits) {
+            $binMetaHits++
+            if ($secBinMeta.Count -lt 50) { $secBinMeta.Add("  $($info.Path)  -> class package: $ch  <-- FLAGGED") }
+          }
+          if ($meta.Agent) {
+            $binMetaHits++
+            if ($secBinMeta.Count -lt 50) { $secBinMeta.Add("  $($info.Path)  -> Java agent: $($meta.Agent)  <-- FLAGGED") }
+          }
         }
       }
     }
@@ -862,6 +1094,7 @@ $secJars = New-Object System.Collections.Generic.List[string]
 $secVers = New-Object System.Collections.Generic.List[string]
 $flaggedJars = 0; $flaggedVers = 0
 $jarsOpened = 0
+$jarCache = @{}
 $seenMods = @{}; $seenVers = @{}
 foreach ($base in $instanceDirs) {
   $modsDir = Join-Path $base 'mods'
@@ -873,8 +1106,10 @@ foreach ($base in $instanceDirs) {
       if ($k) { $flaggedJars++; $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))  <-- FLAGGED ($k)") }
       else    { $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))") }
       if ($DeepJars -and $_.Name -match '(?i)\.jar(\.disabled)?$') {
-        $jarsOpened++
-        $meta = Get-JarMeta $_.FullName
+        # Identical jars are common across launcher profiles; read each one once per run.
+        $jkey = "$($_.Name)|$($_.Length)"
+        if ($jarCache.ContainsKey($jkey)) { $meta = $jarCache[$jkey] }
+        else { $jarsOpened++; $meta = Get-JarMeta $_.FullName; $jarCache[$jkey] = $meta }
         foreach ($id in $meta.Ids) {
           $mk = Test-Hit $id
           if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
@@ -888,6 +1123,17 @@ foreach ($base in $instanceDirs) {
         foreach ($nj in $meta.Nested) {
           $nk = Test-Hit $nj
           if ($nk) { $flaggedJars++; $secJars.Add("       nested jar: $nj  <-- FLAGGED ($nk)") }
+        }
+        foreach ($ch in $meta.ClassHits) {
+          $flaggedJars++
+          $secJars.Add("       class package: $ch  <-- FLAGGED (cheat client classes, name cannot hide this)")
+        }
+        if ($meta.Agent) {
+          $flaggedJars++
+          $secJars.Add("       Java agent: $($meta.Agent)  <-- FLAGGED (injected with -javaagent, not a normal mod)")
+        }
+        if ($meta.HasClasses -and -not $meta.HasMeta) {
+          $secJars.Add('       no mod metadata (plain library, or code injected without a mod loader)')
         }
       }
     }
@@ -904,6 +1150,60 @@ foreach ($base in $instanceDirs) {
 }
 if ($secJars.Count -eq 0) { $secJars.Add('  no mods folders found') }
 if ($secVers.Count -eq 0) { $secVers.Add('  no versions folders found') }
+
+# ======================================================================
+#  5a2. RESOURCE PACKS (a zip can be renamed, so the contents are checked)
+# ======================================================================
+# An xray pack works by making solid blocks see-through. Fullbright and glowing-ore packs are
+# allowed and are NOT flagged: only transparency (or an emptied block model) is reported.
+$secPacks = New-Object System.Collections.Generic.List[string]
+$packsChecked = 0; $packFindings = 0
+$seenPacks = @{}; $packErrs = @(); $packSeen = @{}
+if ($DeepJars) {
+  foreach ($base in $instanceDirs) {
+    foreach ($pn in @('resourcepacks','server-resource-packs')) {
+      $pdir = Join-Path $base $pn
+      if (-not (Test-Path -LiteralPath $pdir) -or $seenPacks[$pdir]) { continue }
+      $seenPacks[$pdir] = $true
+      $secPacks.Add("  -- $pdir")
+      $items = @(Get-ChildItem -LiteralPath $pdir -Force -ErrorAction SilentlyContinue -ErrorVariable +packErrs | Sort-Object LastWriteTime -Descending)
+      foreach ($it in $items) {
+        if ($packsChecked -ge 60) { $secPacks.Add('  ... more packs not checked (cap 60)'); break }
+        $isDir = [bool]$it.PSIsContainer
+        if (-not $isDir -and $it.Extension -notmatch '(?i)^\.zip$') { continue }
+        # Profiles often share identical packs. Inspect each unique pack once, so a player
+        # with eight profiles does not pay for the same 5-second texture scan eight times.
+        $pkey = if ($isDir) { "dir|$($it.FullName)" } else { "zip|$($it.Name)|$($it.Length)" }
+        if ($packSeen.ContainsKey($pkey)) {
+          $secPacks.Add("     $($it.Name)  (same pack already inspected above)")
+          continue
+        }
+        $packsChecked++
+        $rp = Get-PackReport $it.FullName $isDir
+        if (-not $rp.IsPack) { $packsChecked--; continue }
+        $packSeen[$pkey] = $true
+        $line = "     $($it.Name)"
+        if ($rp.Desc) { $line += "  (pack: `"$($rp.Desc)`")" }
+        $line += "  [$($rp.BlockTextures) block texture(s)]"
+        $secPacks.Add($line)
+        if ($rp.Error) { $secPacks.Add("       could not be read: $($rp.Error)") }
+        foreach ($f in $rp.SeeThrough) {
+          $packFindings++
+          $secPacks.Add("       $f  <-- POSSIBLE XRAY (block made see-through)")
+        }
+        foreach ($h in $rp.Hidden) {
+          $packFindings++
+          $secPacks.Add("       $h  <-- POSSIBLE XRAY")
+        }
+      }
+    }
+  }
+}
+if ($secPacks.Count -eq 0) { $secPacks.Add('  no resource pack folders found') }
+elseif ($packsChecked -eq 0) { $secPacks.Add('  no packs installed') }
+if ($packFindings -eq 0 -and $packsChecked -gt 0) {
+  $secPacks.Add('  (no block was made transparent or hidden; fullbright and glowing-ore packs are allowed)')
+}
 
 # ======================================================================
 #  5b. CRASH REPORTS (Forge/Fabric write the loaded mod list here too)
@@ -1288,6 +1588,7 @@ $errGroups = [ordered]@{
   'logs folder search'      = $logDirErrs
   'logs listing'            = $logFileErrs
   'mods folder listing'     = $modErrs
+  'resource pack listing'   = $packErrs
   'versions folder listing' = $verErrs
   'crash-reports listing'   = $crashErrs
   'instance name scan'      = $instScanErrs
@@ -1322,6 +1623,8 @@ $rep.Add("  Chat hits (other players talking):       $chatHits")
 $rep.Add("  Flagged loaded mods:                     $flaggedMods")
 $rep.Add("  Flagged jars in mods folders:            $flaggedJars")
 $rep.Add("  Flagged version folders:                 $flaggedVers")
+$rep.Add("  Resource packs inspected:                $packsChecked")
+$rep.Add("  See-through/hidden block findings:       $packFindings")
 $rep.Add("  Cheat-looking files/folders on PC:       $($nameHitList.Count)")
 $rep.Add("  Crash-report hits:                       $crashHits")
 $rep.Add("  Crash reports read / copied:             $crashFiles / $crashCopied")
@@ -1369,10 +1672,14 @@ $rep.Add("")
 $rep.Add("== Jar files in mods folders (.disabled = not loaded, hidden files included) ==")
 foreach ($x in $secJars) { $rep.Add($x) }
 if ($DeepJars) {
-  $rep.Add("  (metadata read from $jarsOpened jar(s); a metadata hit under a harmless filename is a renamed cheat)")
+  $rep.Add("  (metadata read from $jarsOpened jar(s); a metadata hit under a harmless filename is a renamed cheat.")
+  $rep.Add("   Class package names and java-agent manifests are also checked, so editing the metadata does not hide them.)")
 } else {
-  $rep.Add("  (jar contents were not opened; run with -DeepJars to read mod metadata and nested jars)")
+  $rep.Add("  (jar contents were not opened; run with -DeepJars to read mod metadata, class packages and nested jars)")
 }
+$rep.Add("")
+$rep.Add("== Resource packs (a renamed zip is still read; only see-through blocks are judged) ==")
+foreach ($x in $secPacks) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Installed versions ==")
 foreach ($x in $secVers) { $rep.Add($x) }
@@ -1464,7 +1771,7 @@ try {
 }
 
 Write-Host ''
-Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits (other players): $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits, java process hits: $procHits, paths unreadable: $readErrorCount."
+Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits (other players): $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, resource pack findings: $packFindings, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits, java process hits: $procHits, paths unreadable: $readErrorCount."
 if ($failed.Count -gt 0) { Write-Host "Warning: $($failed.Count) log file(s) could not be copied (listed at the end of the report)." -ForegroundColor Yellow }
 if ($zipOk) {
   Write-Host "Send this file: $zip"
