@@ -315,6 +315,13 @@ function Test-Hit([string]$s) {
   return $null
 }
 
+# Player chat is usually tagged [CHAT], but some clients/mods log it as "<Player> message".
+# The lookbehind keeps Java stack traces ("at pkg.Class.<init>(...)") out.
+function Test-ChatLine([string]$line) {
+  if ($line -match '\[CHAT\]') { return $true }
+  return ($line -match '(?<![.\w])<[A-Za-z0-9_]{2,16}>\s+\S')
+}
+
 # ======================================================================
 #  3. HELPERS
 # ======================================================================
@@ -473,6 +480,10 @@ function Invoke-SelfTest {
   Assert-True 'normal mod is not a hit' ($null -eq (Test-Hit 'OptiFine_1.20.1.jar'))
   Assert-True 'prefetch artifact is a hit' ((Test-Hit 'VAPE.EXE-1A2B3C4D.pf') -ne $null)
   Assert-True 'exploit string is a hit' ((Test-Hit 'jndi:ldap://evil.example') -ne $null)
+  Assert-True 'chat line with [CHAT] is chat' (Test-ChatLine '[19:04:12] [Client thread/INFO] [CHAT] <Steve> meteor client is op')
+  Assert-True 'chat line with <name> and no [CHAT] is chat' (Test-ChatLine '[19:04:12] [Render thread/INFO]: <Alex> anyone selling a client')
+  Assert-True 'mod startup line is not chat' (-not (Test-ChatLine '[19:04:12] [main/INFO]: Meteor Client 0.5.3 loaded'))
+  Assert-True 'java stack trace is not chat' (-not (Test-ChatLine "`tat java.lang.Thread.<init>(Thread.java:745)"))
 
   $fabricLine = "`t- sodium 0.5.8"
   Assert-True 'Fabric mod list line parses' ('sodium 0.5.8' -eq (($fabricLine -replace '^\t- ', '')).Trim())
@@ -780,7 +791,7 @@ if ($binMetaHits -gt $secBinMeta.Count) { $secBinMeta.Add("  ... $($binMetaHits 
 # ======================================================================
 Write-Host "Scanning $($copied.Count) copied log file(s)..."
 $kwCounts = @{}
-$logHits = 0
+$logHits = 0; $chatHits = 0
 $secHits = New-Object System.Collections.Generic.List[string]
 $secMods = New-Object System.Collections.Generic.List[string]
 $flaggedMods = 0
@@ -808,13 +819,15 @@ foreach ($c in $copied) {
     $k = Test-Hit $line
     if ($k) {
       $fileHits++
-      $logHits++
+      $isChat = Test-ChatLine $line
+      if ($isChat) { $chatHits++ } else { $logHits++ }
       $key = $k.ToLower()
       if ($kwCounts.ContainsKey($key)) { $kwCounts[$key]++ } else { $kwCounts[$key] = 1 }
       if ($shown -lt 50) {
         $shown++
+        $tag = if ($isChat) { 'CHAT' } else { 'LOG ' }
         $txt = $line.Trim(); if ($txt.Length -gt 220) { $txt = $txt.Substring(0, 220) + '...' }
-        $secHits.Add("  $($c.Name):$n  (match: $k)  $txt")
+        $secHits.Add("  [$tag] $($c.Name):$n  (match: $k)  $txt")
       }
     }
   }
@@ -1304,7 +1317,8 @@ if ($otherHome) {
   $rep.Add("")
 }
 $rep.Add("== SUMMARY (checked against $keywordTotal client/module/exploit names) ==")
-$rep.Add("  Log hits:                                $logHits")
+$rep.Add("  Log hits (game/system lines):            $logHits")
+$rep.Add("  Chat hits (other players talking):       $chatHits")
 $rep.Add("  Flagged loaded mods:                     $flaggedMods")
 $rep.Add("  Flagged jars in mods folders:            $flaggedJars")
 $rep.Add("  Flagged version folders:                 $flaggedVers")
@@ -1343,7 +1357,10 @@ $rep.Add("")
 $rep.Add("== Files copied: $($copied.Count) ==")
 foreach ($c in $copied) { $rep.Add("  $($c.Name)   (modified $($c.Time))   from $($c.Source)") }
 $rep.Add("")
-$rep.Add("== Keyword hits in logs ==")
+$rep.Add("== Keyword hits in logs and chat ==")
+$rep.Add("  [LOG ] = the game/mod itself wrote the line (startup, mod list, errors).")
+$rep.Add("  [CHAT] = a player typed it. It is usually someone else talking, so it is not proof")
+$rep.Add("          the scanned player cheated; use it as a lead about what was discussed.")
 foreach ($x in $secHits) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Loaded mods (Fabric/Quilt lists and Forge/NeoForge log lines) ==")
@@ -1447,7 +1464,7 @@ try {
 }
 
 Write-Host ''
-Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits, java process hits: $procHits, paths unreadable: $readErrorCount."
+Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits (other players): $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits, java process hits: $procHits, paths unreadable: $readErrorCount."
 if ($failed.Count -gt 0) { Write-Host "Warning: $($failed.Count) log file(s) could not be copied (listed at the end of the report)." -ForegroundColor Yellow }
 if ($zipOk) {
   Write-Host "Send this file: $zip"

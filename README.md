@@ -11,6 +11,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 - Finds logs in `.minecraft` and 20+ launchers/clients (see list below), plus portable and custom folders it can discover
 - Copies the 10 newest logs plus every `latest.log` (`.gz` files included, hidden ones too), even if the game is still running
 - Scans them for **100+ known hacked clients, cheat modules and exploit strings** (Meteor, Wurst, LiquidBounce, Vape, Rise, Sigma, Future, RusherHack, Novoline, Nursultan, Horion and many more)
+- Tags every log hit as **`[LOG]`** (the game/mod wrote the line) or **`[CHAT]`** (a player typed it), and counts them separately. Chat is usually another player talking, so it is a lead about what was discussed, not proof that the scanned player cheated.
 - Lists the mods each log loaded (Fabric/Quilt lists and Forge/NeoForge `Found mod file` lines), the jars in mods folders and the installed versions, including hidden files, and marks flagged names
 - Lists cheat-looking files and folders on the PC (names only) from AppData, the user folder, Desktop, Downloads and Documents
 - Checks Windows Recent shortcuts (their names and the target paths inside) and Prefetch (Prefetch needs administrator) for cheat names
@@ -40,7 +41,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 Inside the results zip:
 
-- `report.txt` - summary, launchers, hits, loaded mods, jars, versions, crash reports, config names, Recycle Bin, UserAssist, jump lists, Recent and Prefetch
+- `report.txt` - summary, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, versions, crash reports, config names, Recycle Bin, UserAssist, jump lists, Recent and Prefetch
 - `logs\` - copies of the collected logs (including any recovered from the Recycle Bin or a shadow copy)
 - `crash-reports\` - copies of the newest crash reports from each instance
 
