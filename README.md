@@ -22,6 +22,8 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 - Lists **client config folders outside an instance** (`.vape`, `.meteor`, `.wurst`, `.liquidbounce`, `.novoline` and others) in AppData and the user folder. Such a folder has no `logs\` or `mods\`, so it is never treated as an instance and the instance scan cannot see it.
 - Scans **browser history for URLs** (Chrome, Edge, Brave, Firefox) and flags cheat sites and download links, for example a `vape.gg` download. Only the URL text is read.
 - Builds a **timeline** of everything that carries a timestamp (logs written, files deleted, crash reports, config folders, launcher profiles, Prefetch, UserAssist), newest first, so the order of events is visible instead of split across sections.
+- **Puts the case on one screen:** a `FINDINGS AT A GLANCE` block at the top repeats every line the report marked as a finding, so a screenshare does not start with scrolling.
+- Writes an **evidence manifest** (`manifest.txt`) with a SHA-256 of every collected file and of `report.txt` itself. The report alone cannot prove the logs were not edited after collection; the manifest can, because anyone can re-hash the files and compare.
 - **Keeps looking after the player deletes things:**
   - `crash-reports\` - Forge/Fabric write the loaded mod list there, so a deleted `logs\` folder is often replaced by a crash report
   - `config\`, `.vape\`, screenshots and the rest of each instance - client config folders and leftovers are listed even when `logs\` is gone
@@ -29,7 +31,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
   - **UserAssist** - the Explorer launch history (ROT13 paths, run counts, last run), including entries whose file no longer exists
   - **Jump lists** - recently opened file paths, which survive deleting the file
   - Instances are found from `mods\`, `versions\` or `crash-reports\` too, not only from `logs\`, so deleting the logs does not hide the rest
-- Writes everything to `report.txt` with a summary at the top plus the tool version, script SHA-256, computer name and run start/end time, so staff can tell which build produced it. Results are zipped as `AerionScanner_Results_<PC>_<date>.zip` so several players' reports don't collide. If zipping fails (for example an old zip is still open), it says so and you can send the results folder instead.
+- Writes everything to `report.txt` with a summary at the top plus the tool version, script SHA-256, computer name and run start/end time, so staff can tell which build produced it, and a `manifest.txt` beside it with a hash of every collected file. Results are zipped as `AerionScanner_Results_<PC>_<date>.zip` so several players' reports don't collide. If zipping fails (for example an old zip is still open), it says so and you can send the results folder instead.
 
 ### Maximum-evidence switches
 
@@ -47,18 +49,20 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 Inside the results zip:
 
-- `report.txt` - summary, timeline, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, client config folders, Recycle Bin, UserAssist, Run dialog, jump lists, browser history, Recent and Prefetch
+- `report.txt` - findings at a glance, summary, timeline, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, client config folders, Recycle Bin, UserAssist, Run dialog, jump lists, browser history, Recent and Prefetch
+- `manifest.txt` - SHA-256 of every collected file and of `report.txt`, plus the machine, user, OS, PowerShell version and switches used. Re-hash a file with `Get-FileHash <path> -Algorithm SHA256` and compare.
 - `logs\` - copies of the collected logs (including any recovered from the Recycle Bin or a shadow copy)
 - `crash-reports\` - copies of the newest crash reports from each instance
 
 Options and extra folders:
 
-- **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. That search now prunes system, asset and library folders instead of walking into them, which took it from minutes to tens of seconds on a full drive, but `-Quick` skips it completely.
+- **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. That search prunes system, asset, library and toolchain folders instead of walking into them, but on a drive full of unrelated deep folders it is still the slowest part of a run, so `-Quick` skips it completely.
 - **No zip:** add `-NoZip` to leave the `AerionScanner_Results` folder as-is instead of creating a zip.
+- **No Explorer window:** add `-NoOpen` when running it from a script or a scheduled task.
 - **Line cap:** add `-MaxLogLines 50000` to stop scanning each log after that many lines (default 300000, `0` = no limit). A very large `debug.log` is the slowest part of a run.
 - **Deep jar and pack inspection:** add `-DeepJars` (metadata, class packages, Java-agent manifests, nested jars and resource-pack transparency).
 - **Admin forensics:** add `-Forensics` (or use `RunSS-Forensics.bat`).
-- **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push.
+- **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push, together with `tests\e2e.ps1`, which builds a fake Windows profile, runs the real script against it and checks the report and manifest.
 - **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine.
 
 ## Launchers and clients checked
@@ -72,6 +76,8 @@ If the tool is started as an administrator that is not the logged-in user, the l
 ## Reading the report
 
 - Hits show the matched word, so you can see why a line was flagged.
+- **Findings at a glance** at the top repeats every line the sections marked as a finding. It is built from those same markers, so it cannot disagree with the sections below it.
+- `manifest.txt` proves integrity, not completeness: a matching hash means the file is exactly what was collected, not that nothing was missed. Re-hash with `Get-FileHash <path> -Algorithm SHA256`.
 - `FLAGGED` mods, jars and versions are matched by name. Renamed cheats are caught with `-DeepJars`, which reads metadata, class package names and the Java-agent manifest.
 - With `-DeepJars`, a line like `metadata: Meteor Client <-- FLAGGED ... [renamed jar]` means the file was called something harmless but its own metadata names a cheat.
 - **Resource packs** are judged by content, never by name. `POSSIBLE XRAY ... (block made see-through)` means a normally solid block (stone, deepslate, dirt, netherrack, ...) is almost fully transparent in that pack. Fullbright and glowing-ore packs change brightness, not opacity, so they are not flagged.
@@ -112,6 +118,7 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - The Run dialog list only holds what was typed into Win+R or the address bar. Starting the game from a shortcut or a launcher does not appear there.
 - Client config folders are matched by exact, known names. A renamed config folder is missed.
 - The timeline only contains events that carry a timestamp. Names found by the name scan have no time and are not in it.
+- `manifest.txt` covers the files this run collected. It cannot prove that a file elsewhere on the disk was not changed, and files above a 2 GB total are listed but not hashed.
 - Nothing here recovers file contents from unallocated disk space. That needs a real forensic image and a tool such as Autopsy/FTK; do not claim this script does it.
 - A clean report is not proof of innocence, and a hit is not proof of guilt.
 
@@ -120,6 +127,7 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - Everything stays on the PC it runs on. There are no network calls and nothing is uploaded.
 - The script only reads and copies files. It never deletes, edits, or uploads game files, and it never writes to the registry.
 - It never opens jar or pack contents unless `-DeepJars` is used; otherwise it only lists names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), Run dialog and typed-path values, browser history files (URLs only, opened shared and never copied), client config folder names, crash reports, `launcher_profiles.json` (profile names, last version, java args), the command line of running `java`/`javaw` processes, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
+- `manifest.txt` contains the same paths the report already shows, plus their hashes. It is written locally and never uploaded.
 - `-DeepJars` additionally opens jars (metadata, class entry names, `MANIFEST.MF`) and resource-pack zips (a small set of block textures, to measure transparency). It does not copy jar or pack contents into the results. Run the `.ps1` without `-DeepJars` if you want names-only collection.
 - `-Forensics` additionally reads shadow copies and the USN journal. Both are read-only.
 - Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to staff you trust, and never post real logs publicly.

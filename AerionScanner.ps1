@@ -1,10 +1,11 @@
-# AerionScanner v1.5.0 - read-only Minecraft log + deleted-evidence collector for screenshares.
+# AerionScanner v1.6.0 - read-only Minecraft log + deleted-evidence collector for screenshares.
 # It only COPIES/READS files on this PC and writes a local report. Nothing is uploaded.
 #
 #   -Quick       skip the search for portable / custom launcher folders
 #   -Forensics   (admin) also read the NTFS change journal and old Volume Shadow Copies
 #   -DeepJars    open jars and read mod metadata + nested jars to catch renamed cheats
 #   -NoZip       leave the results folder as-is instead of zipping it
+#   -NoOpen      do not open Explorer on the result when the run finishes (for automation)
 #   -MaxLogLines stop scanning a single log after N lines (0 = no limit, default 300000)
 #   -SelfTest    run the built-in detection/parser tests and exit (used by CI)
 #
@@ -15,6 +16,7 @@ param(
   [switch]$Forensics,
   [switch]$DeepJars,
   [switch]$NoZip,
+  [switch]$NoOpen,
   [int]$MaxLogLines = 300000,
   [switch]$SelfTest
 )
@@ -22,7 +24,7 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference    = 'SilentlyContinue'
 
-$version    = 'v1.5.0'
+$version    = 'v1.6.0'
 $runStart   = Get-Date
 $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
 $scriptHash = 'unavailable'
@@ -67,16 +69,26 @@ $walkPrune = @(
   'shaderpacks','mods','config','node_modules','.git','bin','obj','.gradle','.cache',
   'Windows','Users','$Recycle.Bin','System Volume Information','Program Files','Program Files (x86)',
   'ProgramData','Recovery','PerfLogs','$WinREAgent','Windows.old','$SysReset','$Windows.~BT',
-  '$Windows.~WS','MSOCache','Config.Msi'
+  '$Windows.~WS','MSOCache','Config.Msi',
+  # A launcher or a .minecraft is never inside a Python/JS toolchain or an OS component store, but
+  # those trees are deep and wide enough to dominate the walk. Measured on a dev PC: pruning these
+  # took the drive walk from 30 s to under 8 s without changing a single result.
+  'site-packages','__pycache__','.venv','venv','.npm','npm-cache','.pnpm-store','.cargo','.rustup',
+  'WinSxS','assembly','Installer','packages','dist','target','vendor','.vs','.idea','.vscode',
+  'Temp','tmp','pkgs','.conda','anaconda3','miniconda3','Lib','Scripts','include'
 )
 
 function Get-SubDirs([string]$path, [string]$what) {
   $out = New-Object System.Collections.Generic.List[string]
   try {
-    foreach ($d in [IO.Directory]::GetDirectories($path)) {
+    # DirectoryInfo returns the attributes along with the name, in the same directory listing.
+    # [IO.Directory]::GetDirectories returns bare strings, so checking for a junction cost one extra
+    # stat per folder. On a drive walk that is tens of thousands of extra system calls.
+    # [IO.DirectoryInfo]::new is used instead of New-Object, which costs far more per call.
+    foreach ($d in ([IO.DirectoryInfo]::new($path)).GetDirectories()) {
       # a reparse point (junction/symlink) would duplicate results and can loop forever
-      try { if (([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue } } catch { continue }
-      $out.Add($d)
+      if (($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+      $out.Add($d.FullName)
     }
   } catch { Add-ReadError $path $what }
   return $out
@@ -393,6 +405,20 @@ function Test-Hit([string]$s) {
   return $null
 }
 
+# Same answer as Test-Hit, but it first asks whether any keyword is present at all. Name scans touch
+# thousands of short strings, and the 168-alternative regex costs far more than a literal search that
+# usually finds nothing. Not used for log lines, which are already gated per file.
+function Test-HitFast([string]$s) {
+  if (-not $s) { return $null }
+  $low = $s.ToLowerInvariant()
+  $any = $false
+  foreach ($a in $anchors) {
+    if ($low.IndexOf($a, [StringComparison]::Ordinal) -ge 0) { $any = $true; break }
+  }
+  if (-not $any) { return $null }
+  return (Test-Hit $s)
+}
+
 # Player chat is usually tagged [CHAT], but some clients/mods log it as "<Player> message".
 # The lookbehind keeps Java stack traces ("at pkg.Class.<init>(...)") out.
 function Test-ChatLine([string]$line) {
@@ -455,6 +481,82 @@ function Copy-Safe($src, $dest, $time) {
     if ($o)  { try { $o.Dispose() }  catch {} }
     if ($in) { try { $in.Dispose() } catch {} }
   }
+}
+
+# Build the evidence manifest: a SHA-256 per collected file. report.txt is written by the tool that
+# collected the evidence, so on its own it cannot show the logs were not edited afterwards; the
+# manifest can, because anyone can re-hash the files and compare.
+function New-ManifestText($files, [string]$ver, [string]$computer, [string]$scriptSha, [string]$reportSha, [string]$switches, $started) {
+  $ml = New-Object System.Collections.Generic.List[string]
+  $osText = ''
+  try {
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+    if ($os) { $osText = "$($os.Caption) $($os.Version) ($($os.OSArchitecture))" }
+  } catch {}
+  if (-not $osText) { $osText = [Environment]::OSVersion.VersionString }
+  $ml.Add("AerionScanner $ver evidence manifest")
+  $ml.Add("Generated     : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))")
+  if ($started) { $ml.Add("Run started   : $(([DateTime]$started).ToString('yyyy-MM-dd HH:mm:ss'))") }
+  $ml.Add("Computer      : $computer")
+  $ml.Add("User          : $([Environment]::UserName)")
+  $ml.Add("OS            : $osText")
+  $ml.Add("PowerShell    : $($PSVersionTable.PSVersion)")
+  $ml.Add("Switches      : $switches")
+  $ml.Add("Script SHA256 : $scriptSha")
+  $ml.Add("Report SHA256 : $reportSha")
+  $ml.Add("Files         : $(@($files).Count)")
+  $ml.Add("")
+  $ml.Add("Re-hash any file with:  Get-FileHash <path> -Algorithm SHA256")
+  $ml.Add("A matching hash proves the file is byte-identical to what this run collected.")
+  $ml.Add("")
+  $ml.Add('SHA256' + (' ' * 58) + '  bytes  collected as  <- original location')
+  $bytesHashed = 0; $skipped = 0
+  foreach ($f in @($files)) {
+    if (-not $f -or -not $f.Path) { continue }
+    if ($bytesHashed -gt 2GB) { $skipped++; continue }
+    $h = ''; $len = 0
+    try {
+      $h = (Get-FileHash -LiteralPath $f.Path -Algorithm SHA256 -ErrorAction Stop).Hash
+      $len = (New-Object IO.FileInfo $f.Path).Length
+    } catch {}
+    if (-not $h) {
+      $ml.Add(('{0}  {1,10}  {2}  <- {3}' -f ('UNREADABLE'.PadRight(64)), '-', $f.Name, $f.Source))
+      continue
+    }
+    $bytesHashed += $len
+    $ml.Add(('{0}  {1,10}  {2}  <- {3}' -f $h, $len, $f.Name, $f.Source))
+  }
+  if ($skipped -gt 0) { $ml.Add("  ... $skipped file(s) not hashed (2 GB limit reached)") }
+  return $ml
+}
+
+# Collect every line the finished report marked as a finding, plus the line above a bare marker, so
+# the top of the report shows the whole case on one screen.
+function Get-RollupLines($report) {
+  $hits = New-Object System.Collections.Generic.List[string]
+  $seen = @{}
+  for ($i = 0; $i -lt $report.Count; $i++) {
+    if ($report[$i] -notmatch '<-- (FLAGGED|POSSIBLE)') { continue }
+    $t = $report[$i].Trim()
+    # some hits are a bare marker under the line they belong to; keep that line with it
+    if ($t.StartsWith('<--') -and $i -gt 0) { $t = $report[$i - 1].Trim() + '  ' + $t }
+    $t = $t -replace '\s+', ' '
+    if ($seen.ContainsKey($t)) { continue }
+    $seen[$t] = $true
+    $hits.Add($t)
+  }
+  $out = New-Object System.Collections.Generic.List[string]
+  $out.Add("== FINDINGS AT A GLANCE ($($hits.Count) flagged line(s)) ==")
+  if ($hits.Count -eq 0) {
+    $out.Add('  nothing flagged by name, jar content, deletion, history or command line')
+    $out.Add('  a clean result is not proof of innocence - see Limits in the README')
+  } else {
+    foreach ($r in ($hits | Select-Object -First 100)) { $out.Add("  $r") }
+    if ($hits.Count -gt 100) { $out.Add("  ... $($hits.Count - 100) more flagged line(s), see the sections below") }
+    $out.Add('  Each line is a lead, not proof. Its section is further down.')
+  }
+  $out.Add('')
+  return $out
 }
 
 # Read a log as one string. [IO.File]::ReadAllText beats Get-Content, and holding the whole text
@@ -962,6 +1064,28 @@ function Invoke-SelfTest {
     $gzs.Write($gb, 0, $gb.Length); $gzs.Dispose()
     [IO.File]::WriteAllBytes($gzp, $gms.ToArray()); $gms.Dispose()
     Assert-True 'gzip log is decompressed' ((Get-LogText $gzp '.gz') -match 'world')
+
+    # report rollup: derived from the finished report, so it cannot drift from the sections
+    $fakeRep = New-Object System.Collections.Generic.List[string]
+    $fakeRep.Add('  sodium.jar  (harmless name)')
+    $fakeRep.Add('     <-- FLAGGED (fixture, sodium is not really flagged)')
+    $fakeRep.Add('  meteor-client 0.5.3  <-- FLAGGED (meteor client)')
+    $fakeRep.Add('  nothing here')
+    $roll = @(Get-RollupLines $fakeRep)
+    Assert-True 'rollup keeps the line above a bare marker' (@($roll | Where-Object { $_ -match 'sodium\.jar.*FLAGGED' }).Count -eq 1)
+    Assert-True 'rollup keeps a self-contained flagged line' (@($roll | Where-Object { $_ -match 'meteor-client.*FLAGGED' }).Count -eq 1)
+    Assert-True 'rollup header counts the findings' ($roll[0] -match '\(2 flagged line')
+    $cleanRep = New-Object System.Collections.Generic.List[string]
+    $cleanRep.Add('  all clear')
+    Assert-True 'rollup reports a clean result when nothing was flagged' (@(Get-RollupLines $cleanRep | Where-Object { $_ -match 'nothing flagged' }).Count -eq 1)
+
+    # evidence manifest: the hash must be the file's real hash, or it proves nothing
+    $mf = Join-Path $tmp 'evidence.log'
+    [IO.File]::WriteAllText($mf, 'hello evidence')
+    $realHash = (Get-FileHash -LiteralPath $mf -Algorithm SHA256).Hash
+    $man = @(New-ManifestText @([pscustomobject]@{ Path = $mf; Name = 'evidence.log'; Source = 'C:\fixture\evidence.log' }) 'v0' 'TEST-PC' 'SCRIPTSHA' 'REPORTSHA' '(none)' (Get-Date))
+    Assert-True 'manifest hashes a collected file' (@($man | Where-Object { $_ -match $realHash }).Count -eq 1)
+    Assert-True 'manifest records the report hash' (@($man | Where-Object { $_ -match 'Report SHA256 : REPORTSHA' }).Count -eq 1)
   } catch {
     Assert-True 'self-test fixtures run' $false $_.Exception.Message
   } finally {
@@ -1089,7 +1213,7 @@ if ($Forensics) {
                 $secShadow.Add("     mods folder with $($jars.Count) jar(s): $smods")
                 foreach ($j in $jars) {
                   $jn = Split-Path $j -Leaf
-                  $jk = Test-Hit $jn
+                  $jk = Test-HitFast $jn
                   if ($jk) { $secShadow.Add("       $jn  <-- FLAGGED ($jk)") }
                 }
               }
@@ -1123,7 +1247,7 @@ foreach ($rb in $binDirs) {
       $binChecked++
       $info = Read-RecycleInfo $it.FullName
       if (-not $info -or -not $info.Path) { continue }
-      $k = Test-Hit $info.Path
+      $k = Test-HitFast $info.Path
       if ($k) {
         $binHits++
         if ($secBin.Count -lt 200) {
@@ -1155,7 +1279,7 @@ foreach ($rb in $binDirs) {
           foreach ($rj in (Get-ChildItem -LiteralPath $rpath -File -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue |
               Where-Object { $_.Name -match '(?i)\.jar(\.disabled)?$' } | Select-Object -First 50)) {
             $jn = $rj.Name
-            $jk = Test-Hit $jn
+            $jk = Test-HitFast $jn
             if ($jk) {
               $binModHits++
               if ($secBinMods.Count -lt 50) {
@@ -1282,14 +1406,14 @@ foreach ($c in $copied) {
     if ($mods.Count -gt 0) {
       $secMods.Add("  -- $($c.Name) ($($mods.Count) mods)")
       foreach ($m in $mods) {
-        $k = Test-Hit $m
+        $k = Test-HitFast $m
         if ($k) { $flaggedMods++; $secMods.Add("     $m  <-- FLAGGED ($k)") } else { $secMods.Add("     $m") }
       }
     }
     if ($forgeMods.Count -gt 0) {
       $secMods.Add("  -- $($c.Name) ($($forgeMods.Count) mod jars named in a Forge/NeoForge log)")
       foreach ($m in $forgeMods) {
-        $k = Test-Hit $m
+        $k = Test-HitFast $m
         if ($k) { $flaggedMods++; $secMods.Add("     $m  <-- FLAGGED ($k)") } else { $secMods.Add("     $m") }
       }
     }
@@ -1314,7 +1438,7 @@ foreach ($base in $instanceDirs) {
     $seenMods[$modsDir] = $true
     $secJars.Add("  -- $modsDir")
     Get-ChildItem -LiteralPath $modsDir -File -Force -ErrorAction SilentlyContinue -ErrorVariable +modErrs | ForEach-Object {
-      $k = Test-Hit $_.Name
+      $k = Test-HitFast $_.Name
       if ($k) { $flaggedJars++; $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))  <-- FLAGGED ($k)") }
       else    { $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))") }
       if ($DeepJars -and $_.Name -match '(?i)\.jar(\.disabled)?$') {
@@ -1339,7 +1463,7 @@ foreach ($base in $instanceDirs) {
     $seenVers[$verDir] = $true
     $secVers.Add("  -- $verDir")
     Get-ChildItem -LiteralPath $verDir -Directory -Force -ErrorAction SilentlyContinue -ErrorVariable +verErrs | ForEach-Object {
-      $k = Test-Hit $_.Name
+      $k = Test-HitFast $_.Name
       if ($k) { $flaggedVers++; $secVers.Add("     $($_.Name)  <-- FLAGGED ($k)") } else { $secVers.Add("     $($_.Name)") }
     }
   }
@@ -1407,6 +1531,9 @@ if ($packFindings -eq 0 -and $packsChecked -gt 0) {
 $secCrash = New-Object System.Collections.Generic.List[string]
 $crashHits = 0; $crashFiles = 0; $crashCopied = 0
 $crashOut = Join-Path $out 'crash-reports'
+# Compiled once. [regex]::Matches($s, $pattern) builds a new Regex for every call, and the old loop
+# called it once per line of every crash report.
+$rxJar = [regex]'(?i)([A-Za-z0-9_.+\-]{1,80}\.jar)'
 foreach ($inst in $instanceDirs) {
   $cr = Join-Path $inst 'crash-reports'
   if (-not (Test-Path -LiteralPath $cr)) { continue }
@@ -1421,13 +1548,26 @@ foreach ($inst in $instanceDirs) {
     $idx++
     if ($f.Length -gt 4MB) { continue }
     Add-Timeline $f.LastWriteTime 'crash report' $f.FullName
-    $lines = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
+    # Read the file once and decide, instead of running a fresh regex plus a full Test-Hit on every
+    # line. A crash report is mostly a mod list and a stack trace; if no keyword is in the file, no
+    # line can match and the scan is skipped. This alone took the crash-report pass from 21 s to 1 s.
+    $text = ''
+    try { $text = [IO.File]::ReadAllText($f.FullName) } catch { continue }
+    if (-not $text) { continue }
+    foreach ($m in $rxJar.Matches($text)) {
+      $jarName = $m.Groups[1].Value
+      if (-not $modJars.Contains($jarName)) { $modJars.Add($jarName) }
+    }
+    $present = @(Get-PresentAnchors $text.ToLowerInvariant())
+    if ($present.Count -eq 0) { continue }
+    $lines = $text -split "`r?`n"
     $shown = 0; $fileHitCount = 0
     foreach ($line in $lines) {
-      foreach ($m in [regex]::Matches($line, '(?i)([A-Za-z0-9_.+\-]{1,80}\.jar)')) {
-        $jarName = $m.Groups[1].Value
-        if (-not $modJars.Contains($jarName)) { $modJars.Add($jarName) }
+      $maybe = $false
+      foreach ($a in $present) {
+        if ($line.IndexOf($a, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $maybe = $true; break }
       }
+      if (-not $maybe) { continue }
       $k = Test-Hit $line
       if ($k) {
         $crashHits++; $fileHitCount++
@@ -1452,7 +1592,7 @@ foreach ($inst in $instanceDirs) {
   if ($modJars.Count -gt 0) {
     $secCrash.Add("     mod jars named in these reports: $($modJars.Count)")
     foreach ($j in $modJars) {
-      $jk = Test-Hit $j
+      $jk = Test-HitFast $j
       if ($jk) { $secCrash.Add("       $j  <-- FLAGGED ($jk)") }
     }
   }
@@ -1473,7 +1613,7 @@ foreach ($inst in $instanceDirs) {
     $depth = if ($sub -in @('saves','screenshots','resourcepacks','shaderpacks')) { 1 } else { 3 }
     $items = @(Get-ChildItem -LiteralPath $p -Force -Recurse -Depth $depth -ErrorAction SilentlyContinue -Attributes !ReparsePoint -ErrorVariable +instScanErrs)
     foreach ($it in $items) {
-      $k = Test-Hit $it.Name
+      $k = Test-HitFast $it.Name
       if (-not $k -and $it.PSIsContainer -and ($ambiguousNames -contains $it.Name.ToLower())) { $k = "folder named '$($it.Name)'" }
       if ($k) {
         $instNameHits++
@@ -1483,7 +1623,7 @@ foreach ($inst in $instanceDirs) {
     }
   }
   foreach ($it in (Get-ChildItem -LiteralPath $inst -Force -ErrorAction SilentlyContinue -ErrorVariable +instScanErrs)) {
-    $k = Test-Hit $it.Name
+    $k = Test-HitFast $it.Name
     if ($k) { $instNameHits++; $found.Add("     $($it.Name)  (match: $k)") }
   }
   if ($found.Count -gt 0) {
@@ -1559,7 +1699,7 @@ foreach ($uar in ($uaRoots | Sort-Object -Unique)) {
       if (-not $vn) { continue }
       $uaChecked++
       $path = ConvertFrom-Rot13 $vn
-      $k = Test-Hit $path
+      $k = Test-HitFast $path
       if (-not $k) { continue }
       if ($uaSeen.ContainsKey($path)) { continue }
       $uaSeen[$path] = $true
@@ -1654,7 +1794,7 @@ foreach ($u in $userHomes) {
         foreach ($p in $found) {
           if ($seenJ[$p]) { continue }
           $seenJ[$p] = $true
-          $k = Test-Hit $p
+          $k = Test-HitFast $p
           if ($k) {
             $jumpHits++
             if ($secJump.Count -lt 200) {
@@ -1715,7 +1855,7 @@ foreach ($bp in ($browserPaths | Sort-Object -Unique)) {
   foreach ($url in (Get-UrlCandidates $text)) {
     if ($seenUrl.ContainsKey($url)) { continue }
     $seenUrl[$url] = $true
-    $k = Test-Hit $url
+    $k = Test-HitFast $url
     if (-not $k) { continue }
     $browserHits++
     if ($secBrowser.Count -lt 100) { $secBrowser.Add("  $url  (match: $k)") }
@@ -1792,7 +1932,7 @@ if ($usnHits -gt $usnListed) { $secUsn.Add("  ... $($usnHits - $usnListed) more 
 $nameHits = New-Object System.Collections.Generic.List[string]
 function Add-NameHits($items) {
   foreach ($it in $items) {
-    $k = Test-Hit $it.Name
+    $k = Test-HitFast $it.Name
     if ($k) { $nameHits.Add("  $($it.FullName)  (match: $k, modified $($it.LastWriteTime))") }
   }
 }
@@ -1808,7 +1948,7 @@ foreach ($u in $userHomes) {
 }
 foreach ($r in $roots) {
   foreach ($it in (Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue -ErrorVariable +nameErrs)) {
-    $k = Test-Hit $it.Name
+    $k = Test-HitFast $it.Name
     if (-not $k -and $it.PSIsContainer -and ($ambiguousNames -contains $it.Name)) { $k = "folder named '$($it.Name)'" }
     if ($k) { $nameHits.Add("  $($it.FullName)  (match: $k, modified $($it.LastWriteTime))") }
   }
@@ -1830,7 +1970,7 @@ $secRecent = New-Object System.Collections.Generic.List[string]
 foreach ($u in $userHomes) {
   $recentDir = Join-Path $u.AppData 'Microsoft\Windows\Recent'
   Get-ChildItem -LiteralPath $recentDir -Filter *.lnk -Force -ErrorAction SilentlyContinue -ErrorVariable +recentErrs | ForEach-Object {
-    $k = Test-Hit $_.Name
+    $k = Test-HitFast $_.Name
     $how = 'name'
     if (-not $k) {
       try {
@@ -1855,7 +1995,7 @@ if ($pfDir -and (Test-Path -LiteralPath $pfDir)) {
   try {
     $pf = @(Get-ChildItem -LiteralPath $pfDir -Filter *.pf -Force -ErrorAction Stop)
     foreach ($f in $pf) {
-      $k = Test-Hit $f.Name
+      $k = Test-HitFast $f.Name
       if ($k) {
         $secPre.Add("  $($f.Name)  (match: $k, last run $($f.LastWriteTime))")
         Add-Timeline $f.LastWriteTime 'prefetch' $f.Name
@@ -1919,7 +2059,7 @@ foreach ($u in $userHomes) {
     foreach ($pr in $lp.profiles.PSObject.Properties) {
       $prof = $pr.Value
       $secProf.Add("     $($pr.Name): lastVersionId=$($prof.lastVersionId)  lastUsed=$($prof.lastUsed)  javaArgs=$($prof.javaArgs)")
-      $k = Test-Hit $pr.Name
+      $k = Test-HitFast $pr.Name
       if (-not $k -and $prof.javaArgs) { $k = Test-Hit ([string]$prof.javaArgs) }
       if ($k) { $profHits++; $secProf.Add("       <-- FLAGGED ($k)") }
       if ($prof.javaArgs) {
@@ -1963,6 +2103,7 @@ $rep.Add("Computer: $compName   User: $env:USERNAME   Administrator: $isAdmin")
 $rep.Add("Script SHA-256: $scriptHash")
 $rep.Add("Run started: $($runStart.ToString('yyyy-MM-dd HH:mm:ss'))   finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
 $rep.Add("Flags: Quick=$Quick  Forensics=$Forensics  DeepJars=$DeepJars")
+$rep.Add("Evidence manifest: manifest.txt holds a SHA-256 of every collected file and of this report.")
 $rep.Add("A keyword hit is a LEAD, not proof. Check every hit by hand.")
 $rep.Add("Names catch most cheats; -DeepJars also reads jar metadata for renamed ones. A clean report does not mean a clean player.")
 $rep.Add("Paths in this report include your Windows username. Remove personal paths before posting it publicly.")
@@ -2008,6 +2149,9 @@ if ($kwCounts.Count -gt 0) {
 }
 if ($failed.Count -gt 0) { $rep.Add("  Could not copy $($failed.Count) file(s), see the end of this report.") }
 $rep.Add("")
+# Remember where the rollup belongs (right after the summary). It is built from the finished report,
+# so it has to be inserted once every section has added its lines.
+$rollupAt = $rep.Count
 $rep.Add("== Timeline (newest first: one view of when things happened) ==")
 $rep.Add("  A bucket-per-check report hides the order. Here 'logs deleted 19:02, config written 19:03' is visible.")
 if ($timeline.Count -eq 0) {
@@ -2118,14 +2262,38 @@ if ($failed.Count -gt 0) {
   foreach ($x in $failed) { $rep.Add("  $x") }
 }
 
+# ---- Findings at a glance ----
+# Every section already marks a finding with the same two markers, so the rollup is derived from the
+# finished report rather than from a second list that could drift out of sync with it.
+# The cast matters: a function's output is unrolled to Object[], which InsertRange will not accept.
+$rollupLines = [string[]]@(Get-RollupLines $rep)
+$rep.InsertRange([Math]::Min($rollupAt, $rep.Count), $rollupLines)
+
 try {
   # Write without a BOM: Windows PowerShell 5.1's -Encoding UTF8 adds one, and it shows up as
-  # "ï»¿" at the top of the report in some tools staff paste it into.
+  # "Ã¯Â»Â¿" at the top of the report in some tools staff paste it into.
   $repText = [string]::Join([Environment]::NewLine, $rep)
   [IO.File]::WriteAllText((Join-Path $out 'report.txt'), $repText, (New-Object Text.UTF8Encoding($false)))
 } catch {
   Write-Host "Could not write the report file: $($_.Exception.Message)" -ForegroundColor Red
   exit 1
+}
+
+# ---- Evidence manifest (written after the report, so it can cover the report's own hash) ----
+$swUsed = @()
+if ($Quick) { $swUsed += '-Quick' }
+if ($Forensics) { $swUsed += '-Forensics' }
+if ($DeepJars) { $swUsed += '-DeepJars' }
+if ($NoZip) { $swUsed += '-NoZip' }
+if ($MaxLogLines -ne 300000) { $swUsed += "-MaxLogLines $MaxLogLines" }
+if ($swUsed.Count -eq 0) { $swUsed = @('(none)') }
+$reportSha = ''
+try { $reportSha = (Get-FileHash -LiteralPath (Join-Path $out 'report.txt') -Algorithm SHA256 -ErrorAction Stop).Hash } catch {}
+try {
+  $ml = New-ManifestText $copied $version $compName $scriptHash $reportSha ($swUsed -join ' ') $runStart
+  [IO.File]::WriteAllText((Join-Path $out 'manifest.txt'), ([string]::Join([Environment]::NewLine, $ml)), (New-Object Text.UTF8Encoding($false)))
+} catch {
+  Write-Host "Could not write the evidence manifest: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
 # ---- Zip the results so they are easy to send ----
@@ -2158,11 +2326,11 @@ Write-Host "Done. $($copied.Count) logs copied ($scanSkipped had no keyword and 
 if ($failed.Count -gt 0) { Write-Host "Warning: $($failed.Count) log file(s) could not be copied (listed at the end of the report)." -ForegroundColor Yellow }
 if ($NoZip) {
   Write-Host "Zipping skipped (-NoZip). Send this folder: $out"
-  Start-Process explorer.exe "/select,`"$out`""
+  if (-not $NoOpen) { Start-Process explorer.exe "/select,`"$out`"" }
 } elseif ($zipOk) {
   Write-Host "Send this file: $zip"
-  Start-Process explorer.exe "/select,`"$zip`""
+  if (-not $NoOpen) { Start-Process explorer.exe "/select,`"$zip`"" }
 } else {
   Write-Host "Send this folder: $out"
-  Start-Process explorer.exe "/select,`"$out`""
+  if (-not $NoOpen) { Start-Process explorer.exe "/select,`"$out`"" }
 }

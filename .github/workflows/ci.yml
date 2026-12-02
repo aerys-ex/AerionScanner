@@ -26,3 +26,9 @@ jobs:
         run: |
           & .\AerionScanner.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: End-to-end test (fake profile, real script)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\e2e.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
