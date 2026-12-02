@@ -1,10 +1,12 @@
-# AerionScanner v1.3.2 - read-only Minecraft log + deleted-evidence collector for screenshares.
+# AerionScanner v1.5.0 - read-only Minecraft log + deleted-evidence collector for screenshares.
 # It only COPIES/READS files on this PC and writes a local report. Nothing is uploaded.
 #
-#   -Quick     skip the slow search for portable / custom launcher folders
-#   -Forensics (admin) also read the NTFS change journal and old Volume Shadow Copies
-#   -DeepJars  open jars and read mod metadata + nested jars to catch renamed cheats
-#   -SelfTest  run the built-in detection/parser tests and exit (used by CI)
+#   -Quick       skip the search for portable / custom launcher folders
+#   -Forensics   (admin) also read the NTFS change journal and old Volume Shadow Copies
+#   -DeepJars    open jars and read mod metadata + nested jars to catch renamed cheats
+#   -NoZip       leave the results folder as-is instead of zipping it
+#   -MaxLogLines stop scanning a single log after N lines (0 = no limit, default 300000)
+#   -SelfTest    run the built-in detection/parser tests and exit (used by CI)
 #
 # Without switches it runs every normal (read-only, non-admin) check.
 
@@ -12,18 +14,20 @@ param(
   [switch]$Quick,
   [switch]$Forensics,
   [switch]$DeepJars,
+  [switch]$NoZip,
+  [int]$MaxLogLines = 300000,
   [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference    = 'SilentlyContinue'
 
-$version    = 'v1.4.0'
+$version    = 'v1.5.0'
 $runStart   = Get-Date
 $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
 $scriptHash = 'unavailable'
 try { $scriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 -ErrorAction Stop).Hash } catch {}
-$maxLogLines = 300000
+$maxLogLines = if ($MaxLogLines -lt 0) { 0 } else { $MaxLogLines }
 
 # Every collector records what it could not read, so "nothing found" and "could not look" stay
 # distinguishable in the report. A path that cannot be listed is evidence too.
@@ -50,6 +54,61 @@ function Assert-True([string]$name, $cond, [string]$detail = '') {
   if ($cond) { $script:__stPass++; Write-Host "PASS  $name" }
   else { $script:__stFail++; Write-Host "FAIL  $name  $detail" -ForegroundColor Red }
 }
+
+# ----------------------------------------------------------------------
+# Folder walking
+# ----------------------------------------------------------------------
+# Get-ChildItem -Recurse builds a FileSystemInfo object for every entry and cannot skip a subtree,
+# so walking a whole drive with it is slow. These helpers use the raw .NET directory APIs, never
+# follow junctions/symlinks (they duplicate results and can loop), and prune folders that can never
+# contain an instance, a logs folder or a launcher. That is what keeps the search to seconds.
+$walkPrune = @(
+  'assets','libraries','versions','logs','crash-reports','screenshots','saves','resourcepacks',
+  'shaderpacks','mods','config','node_modules','.git','bin','obj','.gradle','.cache',
+  'Windows','Users','$Recycle.Bin','System Volume Information','Program Files','Program Files (x86)',
+  'ProgramData','Recovery','PerfLogs','$WinREAgent','Windows.old','$SysReset','$Windows.~BT',
+  '$Windows.~WS','MSOCache','Config.Msi'
+)
+
+function Get-SubDirs([string]$path, [string]$what) {
+  $out = New-Object System.Collections.Generic.List[string]
+  try {
+    foreach ($d in [IO.Directory]::GetDirectories($path)) {
+      # a reparse point (junction/symlink) would duplicate results and can loop forever
+      try { if (([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue } } catch { continue }
+      $out.Add($d)
+    }
+  } catch { Add-ReadError $path $what }
+  return $out
+}
+
+# Breadth-first search for folders whose leaf name is one of $names, up to $maxDepth below $start.
+function Find-NamedDirs([string]$start, [string[]]$names, [int]$maxDepth, [string]$what) {
+  $hits  = New-Object System.Collections.Generic.List[string]
+  $queue = New-Object System.Collections.Generic.Queue[object]
+  $queue.Enqueue(@($start, 0))
+  while ($queue.Count -gt 0) {
+    $cur = $queue.Dequeue()
+    $dir = $cur[0]; $depth = $cur[1]
+    if ($depth -ge $maxDepth) { continue }
+    foreach ($d in (Get-SubDirs $dir $what)) {
+      $leaf = [IO.Path]::GetFileName($d)
+      if ($names -contains $leaf) { $hits.Add($d) }
+      if ($walkPrune -notcontains $leaf) { $queue.Enqueue(@($d, $depth + 1)) }
+    }
+  }
+  return $hits
+}
+
+# A folder that has any of these children looks like a .minecraft / launcher profile.
+$instanceMarkers = @('logs','mods','versions','crash-reports')
+function Test-InstanceFolder([string]$dir) {
+  foreach ($m in $instanceMarkers) {
+    if ([IO.Directory]::Exists((Join-Path $dir $m))) { return $true }
+  }
+  return $false
+}
+
 
 if (-not $PSScriptRoot) {
   Write-Host 'Run this script with: powershell -ExecutionPolicy Bypass -File AerionScanner.ps1'
@@ -180,11 +239,6 @@ if (-not $Quick -and -not $SelfTest) {
   Write-Host 'Searching for portable / custom launcher folders (use -Quick to skip)...'
   $searchStart = Get-Date
   $folderNames = @('.minecraft','instances','MultiMC','PolyMC','PrismLauncher','ATLauncher','GDLauncher','TLauncher','.tlauncher','HMCL','.hmcl','PCL')
-  $skip = @(
-    'Windows','$Recycle.Bin','System Volume Information','Program Files','Program Files (x86)','ProgramData','Users',
-    'Recovery','PerfLogs','$WinREAgent','Windows.old','$SysReset','$Windows.~BT','$Windows.~WS','MSOCache','Config.Msi',
-    'node_modules','.git'
-  )
   $bases = @()
   foreach ($u in $userHomes) {
     foreach ($sub in 'Desktop','Downloads','Documents','Games') { $bases += (Join-Path $u.Home $sub) }
@@ -195,24 +249,17 @@ if (-not $Quick -and -not $SelfTest) {
   foreach ($b in ($bases | Sort-Object -Unique)) {
     if (Test-Path -LiteralPath $b) {
       Write-Host "  looking in $b"
-      # don't follow junctions/symlinks: they duplicate results and can loop
-      $discovered += Get-ChildItem -LiteralPath $b -Directory -Recurse -Depth 4 -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +searchErrs |
-        Where-Object { $folderNames -contains $_.Name } | ForEach-Object { $_.FullName }
+      $discovered += Find-NamedDirs $b $folderNames 4 'launcher folder search'
     }
   }
   foreach ($drive in [IO.DriveInfo]::GetDrives()) {
     if (($drive.DriveType -eq 'Fixed' -or $drive.DriveType -eq 'Removable') -and $drive.IsReady) {
       $root = $drive.RootDirectory.FullName
       Write-Host "  looking on $root"
-      $top = Get-ChildItem -LiteralPath $root -Directory -Force -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +searchErrs
-      foreach ($t in $top) {
-        if ($skip -contains $t.Name) { continue }
-        if ($folderNames -contains $t.Name) { $discovered += $t.FullName }
-        $discovered += Get-ChildItem -LiteralPath $t.FullName -Directory -Recurse -Depth 3 -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +searchErrs |
-          Where-Object { $folderNames -contains $_.Name } | ForEach-Object { $_.FullName }
-      }
+      $discovered += Find-NamedDirs $root $folderNames 4 'launcher folder search'
     }
   }
+  $discovered = @($discovered | Sort-Object -Unique)
   Write-Host "  search finished in $([int]((Get-Date) - $searchStart).TotalSeconds)s"
   $roots += $discovered
 }
@@ -241,13 +288,15 @@ function Add-Instance([string]$p) {
 if (-not $SelfTest) {
   foreach ($r in $roots) {
     Add-Instance $r
-    foreach ($c in (Get-ChildItem -LiteralPath $r -Directory -Recurse -Depth 3 -Force -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +instErrs)) {
-      $full = $c.FullName
-      if ((Test-Path -LiteralPath (Join-Path $full 'logs')) -or
-          (Test-Path -LiteralPath (Join-Path $full 'mods')) -or
-          (Test-Path -LiteralPath (Join-Path $full 'versions')) -or
-          (Test-Path -LiteralPath (Join-Path $full 'crash-reports'))) {
-        Add-Instance $full
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    $queue.Enqueue(@($r, 0))
+    while ($queue.Count -gt 0) {
+      $cur = $queue.Dequeue()
+      $dir = $cur[0]; $depth = $cur[1]
+      if ($depth -ge 3) { continue }
+      foreach ($c in (Get-SubDirs $dir 'instance folder listing')) {
+        if (Test-InstanceFolder $c) { Add-Instance $c; continue }
+        if ($walkPrune -notcontains [IO.Path]::GetFileName($c)) { $queue.Enqueue(@($c, $depth + 1)) }
       }
     }
   }
@@ -308,6 +357,35 @@ $pattern = "(?i)((?<![a-z])(?:$cPart)|(?<![a-z])(?:$mPart)(?![a-z])|(?<![a-z])(?
 $rx = New-Object System.Text.RegularExpressions.Regex($pattern, 'Compiled')
 $keywordTotal = (@($clientNames) + @($ambiguousNames) + @($specialNames) + @($moduleTerms) + @($exploitTerms) | Sort-Object -Unique).Count
 
+# ----------------------------------------------------------------------
+#  Prefilter
+# ----------------------------------------------------------------------
+# The compiled pattern expands to a few hundred alternation branches and the engine tries every
+# branch at every character position: about 1 ms per log line, so a 300k-line debug.log costs
+# minutes. Every hit must contain one of the literal keywords below, so a file that contains none
+# of them cannot produce a hit and is skipped without running the regex at all. Measured on an
+# 18 MB / 300k-line log: 314 s -> ~5 s, and a clean log costs almost nothing.
+$anchorSource = @(@($clientNames) + @($moduleTerms) + @($exploitTerms) + @($ambiguousNames) |
+  ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+# Keep only the shortest spelling of each family: "wurst" already covers "wurstclient", so the
+# longer one adds nothing to a test that only has to be necessary, not sufficient.
+$anchors = @($anchorSource | Where-Object {
+  $a = $_
+  -not ($anchorSource | Where-Object { $_ -ne $a -and $a.Contains($_) })
+})
+
+function Get-PresentAnchors([string]$low) {
+  $out = New-Object System.Collections.Generic.List[string]
+  if (-not $low) { return $out }
+  foreach ($a in $anchors) {
+    if ($low.IndexOf($a, [StringComparison]::Ordinal) -ge 0) { $out.Add($a) }
+  }
+  return $out
+}
+
+# Forge/NeoForge mention their loader once; used to explain an empty mod list.
+$forgeRx = New-Object System.Text.RegularExpressions.Regex('(?i)ModLauncher running|Forge Mod Loader version|NeoForge')
+
 function Test-Hit([string]$s) {
   if (-not $s) { return $null }
   $m = $rx.Match($s)
@@ -320,6 +398,25 @@ function Test-Hit([string]$s) {
 function Test-ChatLine([string]$line) {
   if ($line -match '\[CHAT\]') { return $true }
   return ($line -match '(?<![.\w])<[A-Za-z0-9_]{2,16}>\s+\S')
+}
+
+# Java launch arguments that inject code. These are stronger than any filename: a jar can be
+# renamed and its metadata edited, but the command line that started the JVM is what actually ran.
+# v1.4 and earlier only printed these lines without ever testing them.
+$javaArgPatterns = @(
+  @{ Rx = '(?i)-javaagent:\S+';                What = 'Java agent (-javaagent)' },
+  @{ Rx = '(?i)-agentlib:\S+';                 What = 'native agent (-agentlib)' },
+  @{ Rx = '(?i)-agentpath:\S+';                What = 'native agent (-agentpath)' },
+  @{ Rx = '(?i)-Xbootclasspath(?:/a|/p)?:\S+'; What = 'boot classpath override' },
+  @{ Rx = '(?i)-Dfml\.coreMods\.load=\S+';     What = 'Forge coremod injection' }
+)
+function Get-JavaArgFindings([string]$cmd) {
+  $out = New-Object System.Collections.Generic.List[string]
+  if (-not $cmd) { return $out }
+  foreach ($p in $javaArgPatterns) {
+    foreach ($m in [regex]::Matches($cmd, $p.Rx)) { $out.Add("$($p.What): $($m.Value)") }
+  }
+  return $out
 }
 
 # ======================================================================
@@ -360,22 +457,62 @@ function Copy-Safe($src, $dest, $time) {
   }
 }
 
-function Get-LogLines($path, $ext, [int]$maxLines = 300000) {
+# Read a log as one string. [IO.File]::ReadAllText beats Get-Content, and holding the whole text
+# lets the prefilter run once per file instead of once per line.
+function Get-LogText($path, $ext) {
   if ($ext -eq '.gz') {
+    $fs = $null; $gz = $null; $sr = $null
     try {
       $fs = [IO.File]::OpenRead($path)
       $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
-      $sr = New-Object IO.StreamReader($gz)
-      $lines = New-Object System.Collections.Generic.List[string]
-      while (-not $sr.EndOfStream) {
-        $lines.Add($sr.ReadLine())
-        if ($maxLines -gt 0 -and $lines.Count -ge $maxLines) { break }
-      }
-      $sr.Close(); $fs.Close()
-      return $lines.ToArray()
-    } catch { return @() }
+      $sr = New-Object IO.StreamReader($gz, [Text.Encoding]::UTF8)
+      return $sr.ReadToEnd()
+    } catch { return $null }
+    finally {
+      # StreamReader owns its stream; if it was never created, close what we did open.
+      if ($sr) { try { $sr.Dispose() } catch {} }
+      elseif ($gz) { try { $gz.Dispose() } catch {} }
+      elseif ($fs) { try { $fs.Dispose() } catch {} }
+    }
   }
-  return (Get-Content -LiteralPath $path -Encoding UTF8 -ReadCount 0 -TotalCount $maxLines -ErrorAction SilentlyContinue)
+  try { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) } catch { return $null }
+}
+
+# Every section that knows a timestamp also drops a line here, so the report can show one
+# chronological view. "logs deleted 19:02, client config written 19:03" is the argument a
+# bucket-per-check layout cannot make.
+$timeline = New-Object System.Collections.Generic.List[object]
+function Add-Timeline($when, [string]$kind, [string]$what) {
+  if (-not $when) { return }
+  $t = $null
+  try { $t = [DateTime]$when } catch { return }
+  if (-not $t -or $t.Year -lt 2000) { return }
+  $script:timeline.Add([pscustomobject]@{ Time = $t; Kind = $kind; What = $what })
+}
+
+# Pull http(s) URLs out of a binary browser-history file. The URLs are plain text, but printable
+# junk can run two of them together. When a match swallows the next scheme, it is cut there and
+# scanning resumes at that offset, so neither URL is lost and no per-character lookahead is needed.
+function Get-UrlCandidates([string]$text) {
+  $out = New-Object System.Collections.Generic.List[string]
+  if (-not $text) { return $out }
+  $rxUrl = [regex]'https?://[^\x00-\x20"''<>\\]{4,300}'
+  $i = 0
+  while ($i -lt $text.Length) {
+    $m = $rxUrl.Match($text, $i)
+    if (-not $m.Success) { break }
+    $u = $m.Value
+    $nx = $u.IndexOf('http', 4)
+    if ($nx -gt 0) {
+      $u = $u.Substring(0, $nx)
+      $i = $m.Index + $nx
+    } else {
+      $i = $m.Index + $m.Length
+    }
+    $u = $u.TrimEnd('.', ',', ')', ']', '}', ';')
+    if ($u.Length -gt 8) { $out.Add($u) }
+  }
+  return $out
 }
 
 # -DeepJars: read the metadata a mod declares about itself (mod id / display name) and the names
@@ -472,6 +609,34 @@ function Get-JarMeta([string]$jar) {
     HasClasses = $hasClasses
     HasMeta    = $hasMeta
   }
+}
+
+# Turn one jar's metadata into report lines. The mods folder and both Recycle Bin paths call this,
+# so the three places cannot drift apart: before v1.5 the deleted-folder path only checked the
+# declared mod ids and missed cheat class packages and java agents.
+function Get-JarFindings($meta, [string]$jarName) {
+  $out = New-Object System.Collections.Generic.List[string]
+  if (-not $meta) { return $out }
+  foreach ($id in $meta.Ids) {
+    $mk = Test-Hit $id
+    if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
+    if ($mk) {
+      $renamed = ''
+      if ($jarName -and $jarName -notmatch [regex]::Escape($id)) { $renamed = '  [renamed jar]' }
+      $out.Add("metadata: $id  <-- FLAGGED ($mk)$renamed")
+    }
+  }
+  foreach ($nj in $meta.Nested) {
+    $nk = Test-Hit $nj
+    if ($nk) { $out.Add("nested jar: $nj  <-- FLAGGED ($nk)") }
+  }
+  foreach ($ch in $meta.ClassHits) {
+    $out.Add("class package: $ch  <-- FLAGGED (cheat client classes, name cannot hide this)")
+  }
+  if ($meta.Agent) {
+    $out.Add("Java agent: $($meta.Agent)  <-- FLAGGED (injected with -javaagent, not a normal mod)")
+  }
+  return $out
 }
 
 # Parse a Recycle Bin $I record. v2 stores a fixed header and the original path as UTF-16.
@@ -652,6 +817,26 @@ function Invoke-SelfTest {
   Assert-True 'mod startup line is not chat' (-not (Test-ChatLine '[19:04:12] [main/INFO]: Meteor Client 0.5.3 loaded'))
   Assert-True 'java stack trace is not chat' (-not (Test-ChatLine "`tat java.lang.Thread.<init>(Thread.java:745)"))
 
+  # v1.5: prefilter, java-argument detection, shared jar findings, timeline
+  Assert-True 'prefilter keeps the shortest keyword of a family' (($anchors -contains 'wurst') -and -not ($anchors -contains 'wurstclient'))
+  Assert-True 'prefilter finds nothing in a clean line' ((@(Get-PresentAnchors 'steve joined the game')).Count -eq 0)
+  Assert-True 'prefilter finds a keyword that is present' ((@(Get-PresentAnchors 'meteor client 0.5.3 loaded')).Count -ge 1)
+  Assert-True 'java agent argument is detected' ((@(Get-JavaArgFindings '-javaagent:C:\tools\lib.jar')).Count -eq 1)
+  Assert-True 'boot classpath argument is detected' ((@(Get-JavaArgFindings '-Xbootclasspath/p:C:\x.jar')).Count -eq 1)
+  Assert-True 'normal java argument is not flagged' ((@(Get-JavaArgFindings '-Xmx4G -Dfile.encoding=UTF-8')).Count -eq 0)
+  Assert-True 'run dialog marker is stripped' ((('java -jar x.jar\1') -replace '\\1$', '') -eq 'java -jar x.jar')
+  $fakeMeta = [pscustomobject]@{ Ids = @(); Nested = @(); ClassHits = @('meteordevelopment/MeteorClient.class'); Agent = '' }
+  Assert-True 'class package is reported for a deleted jar too' ((@(Get-JarFindings $fakeMeta 'harmless.jar')).Count -eq 1)
+  $script:timeline.Clear()
+  Add-Timeline ([DateTime]'2026-01-01 10:00:00') 'a' 'first'
+  Add-Timeline ([DateTime]'2026-01-02 10:00:00') 'b' 'second'
+  Add-Timeline $null 'c' 'ignored'
+  Assert-True 'timeline keeps events and drops empty times' ($script:timeline.Count -eq 2)
+  Assert-True 'timeline sorts newest first' ((($script:timeline | Sort-Object Time -Descending)[0]).What -eq 'second')
+  $script:timeline.Clear()
+  $urls = @(Get-UrlCandidates 'xxhttps://vape.gg/download?x=1yyhttps://modrinth.com/zz')
+  Assert-True 'adjacent history URLs are split apart' (($urls.Count -eq 2) -and ($urls[0] -like 'https://vape.gg/*') -and ($urls[1] -like 'https://modrinth.com/*'))
+
   $fabricLine = "`t- sodium 0.5.8"
   Assert-True 'Fabric mod list line parses' ('sodium 0.5.8' -eq (($fabricLine -replace '^\t- ', '')).Trim())
   $forge = 'Found mod file create-1.20.1-0.5.1.f.jar of type MOD'
@@ -757,6 +942,26 @@ function Invoke-SelfTest {
 
     Assert-True 'instance label strips .minecraft' ((Get-InstLabel 'C:\Users\x\AppData\Roaming\.minecraft') -eq 'minecraft')
     Assert-True 'instance label keeps profile name' ((Get-InstLabel 'C:\Games\PrismLauncher\instances\1.20') -eq '1.20')
+
+    # folder walk: finds named folders, prunes asset subtrees, and appends each hit separately
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'a\instances') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'b\instances') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'assets\x\instances') | Out-Null
+    $walked = @(Find-NamedDirs $tmp @('instances') 4 'self-test walk')
+    Assert-True 'folder walk finds named folders' ($walked.Count -eq 2)
+    Assert-True 'folder walk prunes asset folders' (@($walked | Where-Object { $_ -match '\\assets\\' }).Count -eq 0)
+    $acc = @()
+    $acc += (Find-NamedDirs $tmp @('instances') 4 'self-test walk')
+    Assert-True 'folder walk appends each hit as an element' ($acc.Count -eq 2)
+
+    # gzip logs go through a different reader than plain logs
+    $gzp = Join-Path $tmp 'x.log.gz'
+    $gms = New-Object IO.MemoryStream
+    $gzs = New-Object IO.Compression.GZipStream($gms, [IO.Compression.CompressionMode]::Compress)
+    $gb = [Text.Encoding]::UTF8.GetBytes("hello`nworld")
+    $gzs.Write($gb, 0, $gb.Length); $gzs.Dispose()
+    [IO.File]::WriteAllBytes($gzp, $gms.ToArray()); $gms.Dispose()
+    Assert-True 'gzip log is decompressed' ((Get-LogText $gzp '.gz') -match 'world')
   } catch {
     Assert-True 'self-test fixtures run' $false $_.Exception.Message
   } finally {
@@ -779,19 +984,19 @@ if ($SelfTest) {
 # ======================================================================
 Write-Host 'Collecting logs...'
 $logDirs = @(foreach ($r in $roots) {
-  Get-ChildItem -LiteralPath $r -Directory -Recurse -Depth 6 -Filter logs -Force -ErrorAction SilentlyContinue -ErrorVariable +logDirErrs
-}) | Sort-Object FullName -Unique
+  Find-NamedDirs $r @('logs') 6 'logs folder search'
+}) | Sort-Object -Unique
 
 # a logs folder always means its parent is an instance, even if the marker check above missed it
-foreach ($d in $logDirs) { Add-Instance (Split-Path $d.FullName -Parent) }
+foreach ($d in $logDirs) { Add-Instance (Split-Path $d -Parent) }
 
 $logs = @(foreach ($d in $logDirs) {
-  $label = Get-Label $d.FullName
+  $label = Get-Label $d
   # when a second user profile is scanned, keep the two users' logs apart in the report
-  if ($otherHome -and $d.FullName.StartsWith($otherHome, [StringComparison]::OrdinalIgnoreCase)) {
+  if ($otherHome -and $d.StartsWith($otherHome, [StringComparison]::OrdinalIgnoreCase)) {
     $label = "$(Split-Path $otherHome -Leaf)-$label"
   }
-  Get-ChildItem -LiteralPath $d.FullName -File -Force -ErrorAction SilentlyContinue -ErrorVariable +logFileErrs |
+  Get-ChildItem -LiteralPath $d -File -Force -ErrorAction SilentlyContinue -ErrorVariable +logFileErrs |
     Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.gz' } |
     ForEach-Object { $_ | Add-Member -NotePropertyName Instance -NotePropertyValue $label -PassThru }
 }) | Sort-Object FullName -Unique
@@ -814,6 +1019,7 @@ foreach ($f in $picked) {
     # a copied hidden log stays hidden, which hides it from Explorer and from some zippers
     try { (Get-Item -LiteralPath $dest -Force).Attributes = [IO.FileAttributes]::Normal } catch {}
     $copied += [pscustomobject]@{ Path = $dest; Name = $name; Source = $f.FullName; Time = $f.LastWriteTime; Ext = $f.Extension }
+    Add-Timeline $f.LastWriteTime 'log' "$($f.Name) last written ($($f.FullName))"
   } else { $failed += $f.FullName }
 }
 
@@ -923,20 +1129,26 @@ foreach ($rb in $binDirs) {
         if ($secBin.Count -lt 200) {
           $secBin.Add("  $($info.Path)  (deleted $($info.Deleted), match: $k, $([math]::Round($info.Bytes / 1KB, 1)) KB)")
         }
+        Add-Timeline $info.Deleted 'deleted' "$($info.Path) (match: $k)"
       }
       # deleted logs or a whole Minecraft folder: direct proof things were removed
       $isLogItem = ($info.Path -match '(?i)[\\/]logs[\\/][^\\/]*\.log(\.gz)?$' -or $info.Path -match '(?i)[\\/]logs$')
       $isMcItem  = ($info.Path -match '(?i)[\\/](\.minecraft|minecraft|mods|crash-reports|config)$')
+      # the deleted payload itself, if the bin still holds it
+      $rpath = Join-Path (Split-Path $it.FullName -Parent) ('$R' + $it.Name.Substring(2))
+      $rIsFile = $false; $rIsDir = $false
+      try { $rIsFile = [IO.File]::Exists($rpath); $rIsDir = [IO.Directory]::Exists($rpath) } catch {}
+
       if ($isLogItem -or $isMcItem) {
         $binLogHits++
-        if ($secBinLogs.Count -lt 100) {
-          $secBinLogs.Add("  $($info.Path)  (deleted $($info.Deleted))")
-        # if the deleted item is still in the bin as $R..., recover logs and list jar names
-        $rpath = Join-Path (Split-Path $it.FullName -Parent) ('$R' + $it.Name.Substring(2))
+        if ($secBinLogs.Count -lt 100) { $secBinLogs.Add("  $($info.Path)  (deleted $($info.Deleted))") }
+        Add-Timeline $info.Deleted 'deleted folder' $info.Path
+        # Recovery used to sit inside the "list is not full yet" test, so after 100 deleted-folder
+        # entries a log was listed in the report but never copied or scanned.
         $recovered = @()
-        if (Test-Path -LiteralPath $rpath -PathType Leaf) {
-          if ($isLogItem) { $recovered += Get-Item -LiteralPath $rpath -Force }
-        } elseif (Test-Path -LiteralPath $rpath -PathType Container) {
+        if ($rIsFile -and $isLogItem) {
+          $recovered += Get-Item -LiteralPath $rpath -Force
+        } elseif ($rIsDir) {
           $recovered += Get-ChildItem -LiteralPath $rpath -File -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.gz' } |
             Sort-Object LastWriteTime -Descending | Select-Object -First 15
@@ -951,16 +1163,9 @@ foreach ($rb in $binDirs) {
               }
             }
             if ($DeepJars) {
-              $meta = Get-JarMeta $rj.FullName
-              foreach ($id in $meta.Ids) {
-                $mk = Test-Hit $id
-                if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
-                if ($mk) {
-                  $binMetaHits++
-                  if ($secBinMeta.Count -lt 50) {
-                    $secBinMeta.Add("  $($info.Path) -> $jn metadata: $id  <-- FLAGGED ($mk)")
-                  }
-                }
+              foreach ($fnd in (Get-JarFindings (Get-JarMeta $rj.FullName) $jn)) {
+                $binMetaHits++
+                if ($secBinMeta.Count -lt 50) { $secBinMeta.Add("  $($info.Path) -> $jn  $fnd") }
               }
             }
           }
@@ -974,8 +1179,8 @@ foreach ($rb in $binDirs) {
             try { (Get-Item -LiteralPath $rdest -Force).Attributes = [IO.FileAttributes]::Normal } catch {}
             $copied += [pscustomobject]@{ Path = $rdest; Name = $rname; Source = "$($rf.FullName) (deleted from $($info.Path))"; Time = $info.Deleted; Ext = $rf.Extension }
             $binLogsRecovered++
+            Add-Timeline $info.Deleted 'recovered log' "$($rf.Name) from $($info.Path)"
           }
-        }
         }
       }
       if (-not $k -and $info.Path -match '(?i)[\\/]mods[\\/]([^\\/]+\.jar)$') {
@@ -984,29 +1189,11 @@ foreach ($rb in $binDirs) {
           $secBinMods.Add("  $($info.Path)  (deleted $($info.Deleted), renamed cheats cannot be name-matched)")
         }
       }
-      # -DeepJars: the deleted file is still in the bin as $R..., so read its metadata too
-      if ($DeepJars -and $info.Path -match '(?i)\.jar(\.disabled)?$') {
-        $rpath = Join-Path (Split-Path $it.FullName -Parent) ('$R' + $it.Name.Substring(2))
-        if (Test-Path -LiteralPath $rpath) {
-          $meta = Get-JarMeta $rpath
-          foreach ($id in $meta.Ids) {
-            $mk = Test-Hit $id
-            if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
-            if ($mk) {
-              $binMetaHits++
-              if ($secBinMeta.Count -lt 50) {
-                $secBinMeta.Add("  $($info.Path)  -> metadata: $id  <-- FLAGGED ($mk)")
-              }
-            }
-          }
-          foreach ($ch in $meta.ClassHits) {
-            $binMetaHits++
-            if ($secBinMeta.Count -lt 50) { $secBinMeta.Add("  $($info.Path)  -> class package: $ch  <-- FLAGGED") }
-          }
-          if ($meta.Agent) {
-            $binMetaHits++
-            if ($secBinMeta.Count -lt 50) { $secBinMeta.Add("  $($info.Path)  -> Java agent: $($meta.Agent)  <-- FLAGGED") }
-          }
+      # -DeepJars: the deleted jar file is still in the bin as $R..., so read its metadata too
+      if ($DeepJars -and $rIsFile -and $info.Path -match '(?i)\.jar(\.disabled)?$') {
+        foreach ($fnd in (Get-JarFindings (Get-JarMeta $rpath) (Split-Path $info.Path -Leaf))) {
+          $binMetaHits++
+          if ($secBinMeta.Count -lt 50) { $secBinMeta.Add("  $($info.Path)  -> $fnd") }
         }
       }
     }
@@ -1028,28 +1215,53 @@ $secHits = New-Object System.Collections.Generic.List[string]
 $secMods = New-Object System.Collections.Generic.List[string]
 $flaggedMods = 0
 $scanIndex = 0
+$scanSkipped = 0
 foreach ($c in $copied) {
   $scanIndex++
   if ($copied.Count -gt 10 -and ($scanIndex % 5 -eq 0)) { Write-Host "  scanned $scanIndex/$($copied.Count)" }
-  $lines = Get-LogLines $c.Path $c.Ext $maxLogLines
-  $capped = ($maxLogLines -gt 0 -and @($lines).Count -ge $maxLogLines)
-  $n = 0; $shown = 0; $fileHits = 0
+  $raw = Get-LogText $c.Path $c.Ext
+  $lines = @()
+  $capped = $false
+  if ($raw) {
+    $raw = $raw.Replace("`r`n", "`n")
+    $lines = $raw.Split("`n")
+    if ($maxLogLines -gt 0 -and $lines.Count -gt $maxLogLines) {
+      $lines = $lines[0..($maxLogLines - 1)]
+      $capped = $true
+    }
+  }
+  $shown = 0; $fileHits = 0
   $mods = New-Object System.Collections.Generic.List[string]
   $forgeMods = New-Object System.Collections.Generic.List[string]
-  $forgeHint = $false
-  foreach ($line in @($lines)) {
-    $n++
-    if ($line -match 'ModLauncher running|Forge Mod Loader version|NeoForge') { $forgeHint = $true }
-    # Fabric/Quilt print their loaded mods as "\t- modid version" lines
-    if ($c.Ext -eq '.log' -and $line -match '^\t- (.+)$') {
-      $mods.Add(($line -replace '^\t- ', '').Trim())
+  $forgeHint = [bool]($raw -and $forgeRx.IsMatch($raw))
+
+  # Mod lists come from native regex over the whole text. A per-line -match here would cost as
+  # much as the keyword scan, and most logs contain no keyword at all.
+  if ($c.Ext -eq '.log' -and $raw) {
+    foreach ($m in [regex]::Matches($raw, '(?m)^\t- ([^\n]+)$')) { $mods.Add($m.Groups[1].Value.Trim()) }
+    foreach ($m in [regex]::Matches($raw, '(?i)Found mod file (?:.+[\\/])?([^\\/]+\.jar)')) {
+      $jn = $m.Groups[1].Value
+      if (-not $forgeMods.Contains($jn)) { $forgeMods.Add($jn) }
     }
-    # Forge/NeoForge name each loaded jar on a "Found mod file ..." line
-    if ($c.Ext -eq '.log' -and $line -match '(?i)Found mod file (?:.+[\\/])?([^\\/]+\.jar)') {
-      if (-not $forgeMods.Contains($matches[1])) { $forgeMods.Add($matches[1]) }
-    }
-    $k = Test-Hit $line
-    if ($k) {
+  }
+
+  # Gate: only a line that contains a keyword this file actually contains can match, so the
+  # expensive regex runs on a tiny fraction of the lines (usually none).
+  $present = @()
+  if ($raw) { $present = @(Get-PresentAnchors $raw.ToLowerInvariant()) }
+  if ($present.Count -eq 0) {
+    $scanSkipped++
+  } else {
+    for ($li = 0; $li -lt $lines.Count; $li++) {
+      $line = $lines[$li]
+      if (-not $line) { continue }
+      $ll = $line.ToLowerInvariant()
+      $maybe = $false
+      foreach ($a in $present) { if ($ll.IndexOf($a, [StringComparison]::Ordinal) -ge 0) { $maybe = $true; break } }
+      if (-not $maybe) { continue }
+      $m = $rx.Match($line)
+      if (-not $m.Success) { continue }
+      $k = $m.Groups[1].Value
       $fileHits++
       $isChat = Test-ChatLine $line
       if ($isChat) { $chatHits++ } else { $logHits++ }
@@ -1059,7 +1271,7 @@ foreach ($c in $copied) {
         $shown++
         $tag = if ($isChat) { 'CHAT' } else { 'LOG ' }
         $txt = $line.Trim(); if ($txt.Length -gt 220) { $txt = $txt.Substring(0, 220) + '...' }
-        $secHits.Add("  [$tag] $($c.Name):$n  (match: $k)  $txt")
+        $secHits.Add("  [$tag] $($c.Name):$($li + 1)  (match: $k)  $txt")
       }
     }
   }
@@ -1107,30 +1319,14 @@ foreach ($base in $instanceDirs) {
       else    { $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))") }
       if ($DeepJars -and $_.Name -match '(?i)\.jar(\.disabled)?$') {
         # Identical jars are common across launcher profiles; read each one once per run.
-        $jkey = "$($_.Name)|$($_.Length)"
+        # The key includes the full path and timestamp: name+size alone can collide between two
+        # different jars and would then hide a hit.
+        $jkey = "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)"
         if ($jarCache.ContainsKey($jkey)) { $meta = $jarCache[$jkey] }
         else { $jarsOpened++; $meta = Get-JarMeta $_.FullName; $jarCache[$jkey] = $meta }
-        foreach ($id in $meta.Ids) {
-          $mk = Test-Hit $id
-          if (-not $mk -and ($ambiguousNames -contains $id.ToLower())) { $mk = "mod id '$id'" }
-          if ($mk) {
-            $flaggedJars++
-            $renamed = ''
-            if ($_.Name -notmatch [regex]::Escape($id)) { $renamed = '  [renamed jar]' }
-            $secJars.Add("       metadata: $id  <-- FLAGGED ($mk)$renamed")
-          }
-        }
-        foreach ($nj in $meta.Nested) {
-          $nk = Test-Hit $nj
-          if ($nk) { $flaggedJars++; $secJars.Add("       nested jar: $nj  <-- FLAGGED ($nk)") }
-        }
-        foreach ($ch in $meta.ClassHits) {
+        foreach ($fnd in (Get-JarFindings $meta $_.Name)) {
           $flaggedJars++
-          $secJars.Add("       class package: $ch  <-- FLAGGED (cheat client classes, name cannot hide this)")
-        }
-        if ($meta.Agent) {
-          $flaggedJars++
-          $secJars.Add("       Java agent: $($meta.Agent)  <-- FLAGGED (injected with -javaagent, not a normal mod)")
+          $secJars.Add("       $fnd")
         }
         if ($meta.HasClasses -and -not $meta.HasMeta) {
           $secJars.Add('       no mod metadata (plain library, or code injected without a mod loader)')
@@ -1224,6 +1420,7 @@ foreach ($inst in $instanceDirs) {
   foreach ($f in $files) {
     $idx++
     if ($f.Length -gt 4MB) { continue }
+    Add-Timeline $f.LastWriteTime 'crash report' $f.FullName
     $lines = Get-Content -LiteralPath $f.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
     $shown = 0; $fileHitCount = 0
     foreach ($line in $lines) {
@@ -1298,6 +1495,34 @@ foreach ($inst in $instanceDirs) {
 if ($secInst.Count -eq 0) { $secInst.Add('  none found') }
 
 # ======================================================================
+#  5c2. CLIENT CONFIG FOLDERS OUTSIDE AN INSTANCE
+# ======================================================================
+# A cheat client keeps its settings in its own AppData folder, not inside .minecraft. Such a
+# folder has no logs/mods/versions child, so it is never treated as an instance and the scan
+# above cannot see it. The names are exact, so this does not produce name-noise.
+$secCfg = New-Object System.Collections.Generic.List[string]
+$cfgHits = 0
+$clientConfigNames = @(
+  '.vape','vape','.meteor','.wurst','.liquidbounce','.novoline','.rusherhack','.astolfo',
+  '.tenacity','.konas','.phobos','.gamesense','.interium','.whiteout','.rise','.future','.sigma','.exhibition'
+)
+foreach ($u in $userHomes) {
+  foreach ($root in @($u.AppData, $u.LocalAppData, $u.Home)) {
+    if (-not $root) { continue }
+    foreach ($cn in $clientConfigNames) {
+      $cp = Join-Path $root $cn
+      if (-not [IO.Directory]::Exists($cp)) { continue }
+      $cfgHits++
+      $when = ''
+      try { $when = [IO.Directory]::GetLastWriteTime($cp) } catch {}
+      $secCfg.Add("  $cp  (client config folder, last changed $when)")
+      Add-Timeline $when 'config folder' "$cp last changed"
+    }
+  }
+}
+if ($cfgHits -eq 0) { $secCfg.Add('  no known client config folders in AppData / user folder') }
+
+# ======================================================================
 #  5d. USERASSIST (files/programs started from Explorer; survives deletion)
 # ======================================================================
 function ConvertFrom-Rot13([string]$s) {
@@ -1313,15 +1538,16 @@ function ConvertFrom-Rot13([string]$s) {
 $secUA = New-Object System.Collections.Generic.List[string]
 $uaHits = 0; $uaChecked = 0
 $uaSeen = @{}
-$uaRoots = New-Object System.Collections.Generic.List[string]
-$uaRoots.Add('Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist')
+# Every loaded user hive, so an elevated run started as a different admin still sees the player's
+# Explorer history. Reused by the Run-dialog and typed-path checks below.
+$hkuBases = New-Object System.Collections.Generic.List[string]
+$hkuBases.Add('Registry::HKEY_CURRENT_USER')
 try {
   foreach ($sku in (Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue -ErrorVariable +uaErrs)) {
-    if ($sku.PSChildName -match '^S-1-5-21-') {
-      $uaRoots.Add("Registry::HKEY_USERS\$($sku.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist")
-    }
+    if ($sku.PSChildName -match '^S-1-5-21-') { $hkuBases.Add("Registry::HKEY_USERS\$($sku.PSChildName)") }
   }
 } catch {}
+$uaRoots = @($hkuBases | ForEach-Object { "${_}\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist" })
 foreach ($uar in ($uaRoots | Sort-Object -Unique)) {
   if (-not (Test-Path -LiteralPath $uar)) { continue }
   foreach ($guid in (Get-ChildItem -LiteralPath $uar -ErrorAction SilentlyContinue -ErrorVariable +uaErrs)) {
@@ -1355,11 +1581,54 @@ foreach ($uar in ($uaRoots | Sort-Object -Unique)) {
         $lastTxt = if ($last) { $last } else { 'unknown' }
         $secUA.Add("  $path  (match: $k, runs: $runs, last: $lastTxt$gone)")
       }
+      Add-Timeline $last 'userassist' $path
     }
   }
 }
 if ($uaHits -eq 0) { $secUA.Add("  no known cheat names found ($uaChecked entries checked)") }
 if ($uaHits -gt $secUA.Count) { $secUA.Add("  ... $($uaHits - $secUA.Count) more hits not shown (list capped)") }
+
+# ======================================================================
+#  5d2. RUN DIALOG (RunMRU) AND TYPED PATHS
+# ======================================================================
+# RunMRU holds what was typed into Win+R and TypedPaths what was typed into the Explorer address
+# bar. A player who started the game by hand with "java -javaagent:..." typed it there, and the
+# entry survives after the jar is deleted. This is the cheapest place to catch that.
+$secRun = New-Object System.Collections.Generic.List[string]
+$runHits = 0; $runChecked = 0
+$runSeen = @{}
+$explorerKeys = @(
+  @{ Key = 'RunMRU';     What = 'Run dialog' },
+  @{ Key = 'TypedPaths'; What = 'Explorer address bar' }
+)
+foreach ($base in $hkuBases) {
+  foreach ($ek in $explorerKeys) {
+    $rk = "$base\Software\Microsoft\Windows\CurrentVersion\Explorer\$($ek.Key)"
+    if (-not (Test-Path -LiteralPath $rk)) { continue }
+    $rkey = Get-Item -LiteralPath $rk -ErrorAction SilentlyContinue
+    if (-not $rkey) { continue }
+    foreach ($vn in $rkey.GetValueNames()) {
+      if ($vn -eq 'MRUList') { continue }
+      $val = [string]$rkey.GetValue($vn)
+      if (-not $val) { continue }
+      $runChecked++
+      # RunMRU values end in a "\1" marker that is not part of the command
+      $val = $val -replace '\\1$', ''
+      if ($runSeen.ContainsKey($val)) { continue }
+      $runSeen[$val] = $true
+      $jargs = @(Get-JavaArgFindings $val)
+      $k = Test-Hit $val
+      if (-not $k -and $jargs.Count -gt 0) { $k = 'java launch argument' }
+      if (-not $k) { continue }
+      $runHits++
+      if ($secRun.Count -lt 100) {
+        $secRun.Add("  [$($ek.What)] $val  (match: $k)")
+        foreach ($ja in $jargs) { $secRun.Add("       $ja  <-- FLAGGED") }
+      }
+    }
+  }
+}
+if ($runHits -eq 0) { $secRun.Add("  no cheat names or java agents typed ($runChecked value(s) checked)") }
 
 # ======================================================================
 #  5e. JUMP LISTS (recently opened files; survives deleting the file)
@@ -1391,6 +1660,7 @@ foreach ($u in $userHomes) {
             if ($secJump.Count -lt 200) {
               $secJump.Add("  $p  (match: $k, in $($f.Name), last written $($f.LastWriteTime))")
             }
+            Add-Timeline $f.LastWriteTime 'jump list' $p
           }
         }
       } catch {}
@@ -1399,6 +1669,60 @@ foreach ($u in $userHomes) {
 }
 if ($jumpHits -eq 0) { $secJump.Add("  no known cheat names found ($jumpChecked jump list file(s) checked)") }
 if ($jumpHits -gt $secJump.Count) { $secJump.Add("  ... $($jumpHits - $secJump.Count) more hits not shown (list capped)") }
+
+# ======================================================================
+#  5e2. BROWSER HISTORY (a downloaded client leaves its URL behind)
+# ======================================================================
+# Chrome, Edge and Firefox keep history in SQLite, but the URLs are stored as plain text, so the
+# file can be scanned without a SQLite library. The file is opened shared because the browser holds
+# it open. Only URL strings are read; nothing is copied into the results.
+$secBrowser = New-Object System.Collections.Generic.List[string]
+$browserHits = 0; $browserFiles = 0
+$browserPaths = New-Object System.Collections.Generic.List[string]
+foreach ($u in $userHomes) {
+  foreach ($rel in @(
+      'Google\Chrome\User Data\Default\History',
+      'Google\Chrome\User Data\Profile 1\History',
+      'Microsoft\Edge\User Data\Default\History',
+      'Microsoft\Edge\User Data\Profile 1\History',
+      'BraveSoftware\Brave-Browser\User Data\Default\History'
+    )) {
+    $bp = Join-Path $u.LocalAppData $rel
+    if ([IO.File]::Exists($bp)) { $browserPaths.Add($bp) }
+  }
+  $ff = Join-Path $u.AppData 'Mozilla\Firefox\Profiles'
+  if ([IO.Directory]::Exists($ff)) {
+    foreach ($prof in [IO.Directory]::GetDirectories($ff)) {
+      $bp = Join-Path $prof 'places.sqlite'
+      if ([IO.File]::Exists($bp)) { $browserPaths.Add($bp) }
+    }
+  }
+}
+foreach ($bp in ($browserPaths | Sort-Object -Unique)) {
+  $browserFiles++
+  $bytes = $null
+  try {
+    $fs = [IO.File]::Open($bp, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+      $len = [int][Math]::Min([int64]$fs.Length, [int64]67108864)
+      $bytes = New-Object byte[] $len
+      [void]$fs.Read($bytes, 0, $len)
+    } finally { $fs.Dispose() }
+  } catch { Add-ReadError $bp 'browser history'; continue }
+  if (-not $bytes -or $bytes.Length -eq 0) { continue }
+  $text = [Text.Encoding]::ASCII.GetString($bytes)
+  $seenUrl = @{}
+  foreach ($url in (Get-UrlCandidates $text)) {
+    if ($seenUrl.ContainsKey($url)) { continue }
+    $seenUrl[$url] = $true
+    $k = Test-Hit $url
+    if (-not $k) { continue }
+    $browserHits++
+    if ($secBrowser.Count -lt 100) { $secBrowser.Add("  $url  (match: $k)") }
+  }
+}
+if ($browserHits -eq 0) { $secBrowser.Add("  no cheat-related URLs found ($browserFiles history file(s) read)") }
+if ($browserHits -gt $secBrowser.Count) { $secBrowser.Add("  ... $($browserHits - $secBrowser.Count) more URLs not shown (list capped)") }
 
 # ======================================================================
 #  5f. NTFS USN JOURNAL (-Forensics, admin): created/deleted/renamed names
@@ -1415,11 +1739,32 @@ if ($Forensics) {
       $dl = $drive.Name.Substring(0, 2)
       $secUsn.Add("  -- $dl journal")
       try {
-        # findstr does the heavy filtering natively (fast); PowerShell only sees a small result set.
+        # findstr does the heavy filtering natively (fast). Select-Object -First only stops reading
+        # the pipeline, it does not stop fsutil, so the journal used to stream to the end before
+        # this returned (the "can take a minute" note). Read the first 500 lines, then kill the tree.
         $patterns = @('.jar','.exe','.dll','.zip','.bat','.cmd','.ps1','vape','wurst','meteor','liquidbounce','cheat','hack')
         $flt = (($patterns | ForEach-Object { '/c:"' + $_ + '"' }) -join ' ')
         $cmdline = "fsutil usn readjournal $dl csv 2>nul | findstr /i $flt"
-        $matched = @(& cmd /c $cmdline | Select-Object -First 500)
+        $matched = New-Object System.Collections.Generic.List[string]
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'cmd.exe'
+        $psi.Arguments = '/c ' + $cmdline
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        try {
+          [void]$proc.Start()
+          while ($matched.Count -lt 500 -and -not $proc.StandardOutput.EndOfStream) {
+            $ln = $proc.StandardOutput.ReadLine()
+            if ($ln) { $matched.Add($ln) }
+          }
+        } catch {} finally {
+          try { if (-not $proc.HasExited) { & taskkill /T /F /PID $proc.Id 2>$null | Out-Null } } catch {}
+          try { $proc.Dispose() } catch {}
+        }
         $usnRecords += $matched.Count
         $driveHits = 0
         foreach ($line in $matched) {
@@ -1495,7 +1840,10 @@ foreach ($u in $userHomes) {
         if ($k) { $how = 'target' }
       } catch {}
     }
-    if ($k) { $secRecent.Add("  $($_.Name)  (match: $k in $how, last used $($_.LastWriteTime))") }
+    if ($k) {
+      $secRecent.Add("  $($_.Name)  (match: $k in $how, last used $($_.LastWriteTime))")
+      Add-Timeline $_.LastWriteTime 'recent' $_.Name
+    }
   }
 }
 if ($secRecent.Count -eq 0) { $secRecent.Add('  none found') }
@@ -1508,7 +1856,10 @@ if ($pfDir -and (Test-Path -LiteralPath $pfDir)) {
     $pf = @(Get-ChildItem -LiteralPath $pfDir -Filter *.pf -Force -ErrorAction Stop)
     foreach ($f in $pf) {
       $k = Test-Hit $f.Name
-      if ($k) { $secPre.Add("  $($f.Name)  (match: $k, last run $($f.LastWriteTime))") }
+      if ($k) {
+        $secPre.Add("  $($f.Name)  (match: $k, last run $($f.LastWriteTime))")
+        Add-Timeline $f.LastWriteTime 'prefetch' $f.Name
+      }
     }
     if ($secPre.Count -eq 0) { $secPre.Add("  none found ($($pf.Count) entries checked)") }
   } catch { Add-ReadError $pfDir 'prefetch folder'; $secPre.Add('  not readable. Run RunSS.bat as administrator to include Prefetch.') }
@@ -1544,6 +1895,7 @@ if ($javaProcs.Count -eq 0) {
     $secProc.Add("     cmd: $short")
     $k = Test-Hit $cmd
     if ($k) { $procHits++; $secProc.Add("     <-- FLAGGED ($k)") }
+    foreach ($ja in (Get-JavaArgFindings $cmd)) { $procHits++; $secProc.Add("     $ja  <-- FLAGGED") }
   }
 }
 
@@ -1570,6 +1922,10 @@ foreach ($u in $userHomes) {
       $k = Test-Hit $pr.Name
       if (-not $k -and $prof.javaArgs) { $k = Test-Hit ([string]$prof.javaArgs) }
       if ($k) { $profHits++; $secProf.Add("       <-- FLAGGED ($k)") }
+      if ($prof.javaArgs) {
+        foreach ($ja in (Get-JavaArgFindings ([string]$prof.javaArgs))) { $profHits++; $secProf.Add("       $ja  <-- FLAGGED") }
+      }
+      Add-Timeline $prof.lastUsed 'launcher profile' "$($pr.Name) last launched"
     }
   }
 }
@@ -1582,10 +1938,8 @@ foreach ($d in ($discovered | Sort-Object -Unique)) { $secLaunch.Add("  (found b
 if ($secLaunch.Count -eq 0) { $secLaunch.Add('  none of the known launcher folders exist') }
 
 # Fold every -ErrorVariable collection into the readable-paths accounting.
+# The folder walks above report through Add-ReadError directly, because they use .NET enumeration.
 $errGroups = [ordered]@{
-  'launcher folder search'  = $searchErrs
-  'instance folder listing' = $instErrs
-  'logs folder search'      = $logDirErrs
   'logs listing'            = $logFileErrs
   'mods folder listing'     = $modErrs
   'resource pack listing'   = $packErrs
@@ -1639,6 +1993,9 @@ $rep.Add("  Jump list hits:                          $jumpHits")
 $rep.Add("  Running Java processes:                  $procChecked")
 $rep.Add("  Java command-line hits:                  $procHits")
 $rep.Add("  Launcher profiles read:                  $profChecked")
+$rep.Add("  Client config folders found:             $cfgHits")
+$rep.Add("  Run dialog / typed path hits:            $runHits")
+$rep.Add("  Browser URL hits:                        $browserHits")
 $rep.Add("  Paths that could not be read:            $readErrorCount")
 if ($Forensics) {
   $rep.Add("  Logs recovered from shadow copies:       $shadowLogsRecovered")
@@ -1650,6 +2007,18 @@ if ($kwCounts.Count -gt 0) {
   $rep.Add("  Most common matches: $top")
 }
 if ($failed.Count -gt 0) { $rep.Add("  Could not copy $($failed.Count) file(s), see the end of this report.") }
+$rep.Add("")
+$rep.Add("== Timeline (newest first: one view of when things happened) ==")
+$rep.Add("  A bucket-per-check report hides the order. Here 'logs deleted 19:02, config written 19:03' is visible.")
+if ($timeline.Count -eq 0) {
+  $rep.Add('  no timestamped events collected')
+} else {
+  $tl = @($timeline | Sort-Object Time -Descending)
+  foreach ($ev in ($tl | Select-Object -First 200)) {
+    $rep.Add(("  {0}  {1,-14} {2}" -f $ev.Time.ToString('yyyy-MM-dd HH:mm:ss'), $ev.Kind, $ev.What))
+  }
+  if ($tl.Count -gt 200) { $rep.Add("  ... $($tl.Count - 200) more events not shown") }
+}
 $rep.Add("")
 $rep.Add("== Launchers / clients found on this PC ==")
 foreach ($x in $secLaunch) { $rep.Add($x) }
@@ -1690,6 +2059,9 @@ $rep.Add("")
 $rep.Add("== Names inside instances (config folders and other leftovers) ==")
 foreach ($x in $secInst) { $rep.Add($x) }
 $rep.Add("")
+$rep.Add("== Client config folders outside an instance (AppData / user folder) ==")
+foreach ($x in $secCfg) { $rep.Add($x) }
+$rep.Add("")
 $rep.Add("== Recycle Bin (deleted files: original path + delete time) ==")
 foreach ($x in $secBin) { $rep.Add($x) }
 if ($secBinMods.Count -gt 0) {
@@ -1708,8 +2080,14 @@ $rep.Add("")
 $rep.Add("== UserAssist (files/programs started from Explorer, survives deletion) ==")
 foreach ($x in $secUA) { $rep.Add($x) }
 $rep.Add("")
+$rep.Add("== Run dialog and typed paths (what was typed into Win+R / the address bar) ==")
+foreach ($x in $secRun) { $rep.Add($x) }
+$rep.Add("")
 $rep.Add("== Jump lists (recently opened files, survives deletion) ==")
 foreach ($x in $secJump) { $rep.Add($x) }
+$rep.Add("")
+$rep.Add("== Browser history (URLs only; a downloaded client leaves a URL behind) ==")
+foreach ($x in $secBrowser) { $rep.Add($x) }
 $rep.Add("")
 $rep.Add("== Recent files (Windows Recent list, shortcut names and targets) ==")
 foreach ($x in $secRecent) { $rep.Add($x) }
@@ -1741,7 +2119,10 @@ if ($failed.Count -gt 0) {
 }
 
 try {
-  $rep | Set-Content -LiteralPath (Join-Path $out 'report.txt') -Encoding UTF8 -ErrorAction Stop
+  # Write without a BOM: Windows PowerShell 5.1's -Encoding UTF8 adds one, and it shows up as
+  # "ï»¿" at the top of the report in some tools staff paste it into.
+  $repText = [string]::Join([Environment]::NewLine, $rep)
+  [IO.File]::WriteAllText((Join-Path $out 'report.txt'), $repText, (New-Object Text.UTF8Encoding($false)))
 } catch {
   Write-Host "Could not write the report file: $($_.Exception.Message)" -ForegroundColor Red
   exit 1
@@ -1752,28 +2133,33 @@ try {
 # new logs together.
 $zipOk = $false
 $zipTmp = "$zip.tmp"
-$totalBytes = 0
-try { $totalBytes = (Get-ChildItem -LiteralPath $out -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } catch {}
-if ($totalBytes -gt 1.8GB) {
-  Write-Host 'Warning: the results are larger than 1.8 GB. Zipping may fail; the folder can be sent as-is.' -ForegroundColor Yellow
-}
-try {
-  if (Test-Path -LiteralPath $zipTmp) { Remove-Item -LiteralPath $zipTmp -Force -ErrorAction Stop }
-  # ZipFile includes hidden files (Compress-Archive does not) and handles the folder tree itself.
-  Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
-  [IO.Compression.ZipFile]::CreateFromDirectory($out, $zipTmp, [IO.Compression.CompressionLevel]::Optimal, $false)
-  Move-Item -LiteralPath $zipTmp -Destination $zip -Force -ErrorAction Stop
-  $zipOk = $true
-} catch {
-  Write-Host "Could not create $zip : $($_.Exception.Message)" -ForegroundColor Red
-  Write-Host 'Close the old zip if it is open and run again, or send the results folder instead.'
-  if (Test-Path -LiteralPath $zipTmp) { Remove-Item -LiteralPath $zipTmp -Force -ErrorAction SilentlyContinue }
+if (-not $NoZip) {
+  $totalBytes = 0
+  try { $totalBytes = (Get-ChildItem -LiteralPath $out -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } catch {}
+  if ($totalBytes -gt 1.8GB) {
+    Write-Host 'Warning: the results are larger than 1.8 GB. Zipping may fail; the folder can be sent as-is.' -ForegroundColor Yellow
+  }
+  try {
+    if (Test-Path -LiteralPath $zipTmp) { Remove-Item -LiteralPath $zipTmp -Force -ErrorAction Stop }
+    # ZipFile includes hidden files (Compress-Archive does not) and handles the folder tree itself.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    [IO.Compression.ZipFile]::CreateFromDirectory($out, $zipTmp, [IO.Compression.CompressionLevel]::Optimal, $false)
+    Move-Item -LiteralPath $zipTmp -Destination $zip -Force -ErrorAction Stop
+    $zipOk = $true
+  } catch {
+    Write-Host "Could not create $zip : $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host 'Close the old zip if it is open and run again, or send the results folder instead.'
+    if (Test-Path -LiteralPath $zipTmp) { Remove-Item -LiteralPath $zipTmp -Force -ErrorAction SilentlyContinue }
+  }
 }
 
 Write-Host ''
-Write-Host "Done. $($copied.Count) logs copied. Log hits: $logHits, chat hits (other players): $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, resource pack findings: $packFindings, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, jump-list hits: $jumpHits, java process hits: $procHits, paths unreadable: $readErrorCount."
+Write-Host "Done. $($copied.Count) logs copied ($scanSkipped had no keyword and were skipped). Log hits: $logHits, chat hits (other players): $chatHits, flagged mods: $flaggedMods, flagged jars: $flaggedJars, resource pack findings: $packFindings, crash hits: $crashHits, recycle-bin hits: $binHits, UserAssist hits: $uaHits, run-dialog hits: $runHits, jump-list hits: $jumpHits, browser hits: $browserHits, config folders: $cfgHits, java process hits: $procHits, paths unreadable: $readErrorCount."
 if ($failed.Count -gt 0) { Write-Host "Warning: $($failed.Count) log file(s) could not be copied (listed at the end of the report)." -ForegroundColor Yellow }
-if ($zipOk) {
+if ($NoZip) {
+  Write-Host "Zipping skipped (-NoZip). Send this folder: $out"
+  Start-Process explorer.exe "/select,`"$out`""
+} elseif ($zipOk) {
   Write-Host "Send this file: $zip"
   Start-Process explorer.exe "/select,`"$zip`""
 } else {

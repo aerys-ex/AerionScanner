@@ -17,6 +17,11 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 - Lists cheat-looking files and folders on the PC (names only) from AppData, the user folder, Desktop, Downloads and Documents
 - Checks Windows Recent shortcuts (their names and the target paths inside) and Prefetch (Prefetch needs administrator) for cheat names
 - Checks the **running `java`/`javaw` command line** (`-javaagent`, custom mods paths) and `launcher_profiles.json` (last launched version + java args) - things no log or deleted folder can hide
+- **Flags the Java launch arguments that inject code**: `-javaagent`, `-agentlib`, `-agentpath`, `-Xbootclasspath`, `-Dfml.coreMods.load`. They are tested in the running `java`/`javaw` command line, in `launcher_profiles.json` java args, and in what was typed into Win+R. A jar can be renamed and its metadata edited; the command line that started the JVM cannot.
+- Reads the **Run dialog history (`RunMRU`) and typed Explorer paths**, which survive after the jar is deleted. This is where a player who started the game by hand typed `java -javaagent:...`.
+- Lists **client config folders outside an instance** (`.vape`, `.meteor`, `.wurst`, `.liquidbounce`, `.novoline` and others) in AppData and the user folder. Such a folder has no `logs\` or `mods\`, so it is never treated as an instance and the instance scan cannot see it.
+- Scans **browser history for URLs** (Chrome, Edge, Brave, Firefox) and flags cheat sites and download links, for example a `vape.gg` download. Only the URL text is read.
+- Builds a **timeline** of everything that carries a timestamp (logs written, files deleted, crash reports, config folders, launcher profiles, Prefetch, UserAssist), newest first, so the order of events is visible instead of split across sections.
 - **Keeps looking after the player deletes things:**
   - `crash-reports\` - Forge/Fabric write the loaded mod list there, so a deleted `logs\` folder is often replaced by a crash report
   - `config\`, `.vape\`, screenshots and the rest of each instance - client config folders and leftovers are listed even when `logs\` is gone
@@ -42,13 +47,15 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 Inside the results zip:
 
-- `report.txt` - summary, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, Recycle Bin, UserAssist, jump lists, Recent and Prefetch
+- `report.txt` - summary, timeline, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, client config folders, Recycle Bin, UserAssist, Run dialog, jump lists, browser history, Recent and Prefetch
 - `logs\` - copies of the collected logs (including any recovered from the Recycle Bin or a shadow copy)
 - `crash-reports\` - copies of the newest crash reports from each instance
 
 Options and extra folders:
 
-- **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. The search prints how long it took and can be slow on full drives.
+- **Faster run:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -Quick` skips the search for portable/custom launcher folders. That search now prunes system, asset and library folders instead of walking into them, which took it from minutes to tens of seconds on a full drive, but `-Quick` skips it completely.
+- **No zip:** add `-NoZip` to leave the `AerionScanner_Results` folder as-is instead of creating a zip.
+- **Line cap:** add `-MaxLogLines 50000` to stop scanning each log after that many lines (default 300000, `0` = no limit). A very large `debug.log` is the slowest part of a run.
 - **Deep jar and pack inspection:** add `-DeepJars` (metadata, class packages, Java-agent manifests, nested jars and resource-pack transparency).
 - **Admin forensics:** add `-Forensics` (or use `RunSS-Forensics.bat`).
 - **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push.
@@ -78,8 +85,12 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - **Recycle Bin** hits show the original full path and the deletion time. A deleted jar under `mods\` is listed even when its name is not a known cheat, because a renamed cheat can hide there. A deleted `logs\` folder, `latest.log` or whole `.minecraft` folder is listed under "deleted logs / Minecraft folders" - that is direct evidence things were removed. If the deleted log is still in the bin (`$R...`), it is copied and scanned normally.
 - **UserAssist** shows files/programs opened from Explorer, with run count and last run. `[path no longer exists]` means the entry outlived the file. Run counts are often 0 on Windows 10/11; the timestamp is the useful part.
 - **Jump lists** show recently opened file paths, including files that were later deleted.
-- **Running java processes** shows the `java`/`javaw` command line. `-javaagent:`, a `mods`/jar path outside `.minecraft`, or a cheat name in that line is a strong lead; it is the only section that can catch injection that never touched a log. If it says the command line is not readable, the process belongs to another user - run as administrator.
-- **Launcher profiles** shows `lastVersionId`, `lastUsed` and `javaArgs` for each profile in `launcher_profiles.json`, i.e. what the launcher itself started and with which arguments.
+- **Running java processes** shows the `java`/`javaw` command line. `-javaagent:`, `-agentlib:`, `-agentpath:`, `-Xbootclasspath:` or `-Dfml.coreMods.load` in that line is flagged outright; a `mods`/jar path outside `.minecraft` or a cheat name is also a lead. This is the only section that can catch injection that never touched a log. If it says the command line is not readable, the process belongs to another user - run as administrator.
+- **Launcher profiles** shows `lastVersionId`, `lastUsed` and `javaArgs` for each profile in `launcher_profiles.json`, i.e. what the launcher itself started and with which arguments. The same java-argument checks are applied to `javaArgs`.
+- **Timeline** is one chronological list, newest first. Use it to see order: a `logs` folder deleted at 19:02 and a client config written at 19:03 is a story; the same two facts in separate sections are not. It only contains events that carry a timestamp.
+- **Run dialog and typed paths** shows what was typed into Win+R and the Explorer address bar. A `java -javaagent:...` line here proves the command was typed on this PC, even after the jar is gone.
+- **Client config folders** are matched by exact name in AppData and the user folder. `.vape` or `.meteor` there is a strong lead, because those folders have no logs or mods that another section could find.
+- **Browser history** shows URLs that match a cheat site or a download. A cleared history shows nothing; see Limits.
 - **Paths that could not be read** is not noise. "no mods folders found" means the folder was missing; a path listed here means the tool was not allowed to look (access denied, locked, or another user's Recycle Bin without administrator). Treat it as unknown, not clean. Long lists and large logs are capped, and every capped list says how many entries it did not show.
 - The report header identifies the run: computer name, user, tool version, script SHA-256, start/end time and flags. Staff can compare the hash with the release to confirm the script was not modified.
 - **Shadow copies / USN journal** only appear with `-Forensics`. Shadow copies can give you the actual deleted `latest.log`; the USN journal gives file names and whether they were created, deleted or renamed, but not full paths or file contents.
@@ -97,6 +108,10 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - Prefetch records executables, not jars. A jar cheat shows up as `JAVAW.EXE-*.pf`, which proves Java ran, not which jar ran.
 - The USN journal stores file names only, is capped at 500 related records per drive, and can be disabled or overwritten on a busy disk.
 - Shadow copies exist only if System Restore or a backup tool made them. If there are none, deleted logs cannot be recovered by this tool.
+- Browser history only covers the known Chrome/Edge/Brave/Firefox profile folders, only the first 64 MB of each history file, and only URLs still in it. A cleared history, a different browser or a private window leaves nothing, and a URL can be cut short where binary data sits next to it.
+- The Run dialog list only holds what was typed into Win+R or the address bar. Starting the game from a shortcut or a launcher does not appear there.
+- Client config folders are matched by exact, known names. A renamed config folder is missed.
+- The timeline only contains events that carry a timestamp. Names found by the name scan have no time and are not in it.
 - Nothing here recovers file contents from unallocated disk space. That needs a real forensic image and a tool such as Autopsy/FTK; do not claim this script does it.
 - A clean report is not proof of innocence, and a hit is not proof of guilt.
 
@@ -104,7 +119,7 @@ If the tool is started as an administrator that is not the logged-in user, the l
 
 - Everything stays on the PC it runs on. There are no network calls and nothing is uploaded.
 - The script only reads and copies files. It never deletes, edits, or uploads game files, and it never writes to the registry.
-- It never opens jar or pack contents unless `-DeepJars` is used; otherwise it only lists names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), crash reports, `launcher_profiles.json` (profile names, last version, java args), the command line of running `java`/`javaw` processes, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
+- It never opens jar or pack contents unless `-DeepJars` is used; otherwise it only lists names. The other files it reads are: logs, Recent shortcuts (target path), jump-list databases (paths), Recycle Bin `$I`/`$R` records (path, time, and the deleted log itself if present), UserAssist (path + run count), Run dialog and typed-path values, browser history files (URLs only, opened shared and never copied), client config folder names, crash reports, `launcher_profiles.json` (profile names, last version, java args), the command line of running `java`/`javaw` processes, and Prefetch names. The `.bat` launchers turn on `-DeepJars`.
 - `-DeepJars` additionally opens jars (metadata, class entry names, `MANIFEST.MF`) and resource-pack zips (a small set of block textures, to measure transparency). It does not copy jar or pack contents into the results. Run the `.ps1` without `-DeepJars` if you want names-only collection.
 - `-Forensics` additionally reads shadow copies and the USN journal. Both are read-only.
 - Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to staff you trust, and never post real logs publicly.
