@@ -100,6 +100,10 @@ try {
   [void][IO.Directory]::CreateDirectory($runDir)
   $copy = Join-Path $runDir 'AerionScanner.ps1'
   Copy-Item -LiteralPath $tool -Destination $copy -Force
+  # Copy Modules folder for the new modular structure
+  $modulesSrc = Join-Path $repo 'Modules'
+  $modulesDst = Join-Path $runDir 'Modules'
+  Copy-Item -LiteralPath $modulesSrc -Destination $modulesDst -Recurse -Force
 
   $env:USERPROFILE  = $sandbox
   $env:APPDATA      = Join-Path $sandbox 'AppData\Roaming'
@@ -110,16 +114,25 @@ try {
   $code = $LASTEXITCODE
   $sw.Stop()
 
+  # Write full output for debugging
+  [IO.File]::WriteAllText((Join-Path $sandbox 'e2e_output.txt'), $output)
+
+  # Write full output for debugging
+  [IO.File]::WriteAllText((Join-Path $sandbox 'e2e_output.txt'), $output)
+
   Check 'the tool exits 0' ($code -eq 0) "exit code $code`n$output"
 
   $results  = Join-Path $runDir 'AerionScanner_Results'
   $reportF  = Join-Path $results 'report.txt'
+  $reportJson = Join-Path $results 'report.json'
   $manifest = Join-Path $results 'manifest.txt'
   Check 'report.txt is written' ([IO.File]::Exists($reportF))
+  Check 'report.json is written' ([IO.File]::Exists($reportJson))
   Check 'manifest.txt is written' ([IO.File]::Exists($manifest))
   if (-not [IO.File]::Exists($reportF)) { throw 'no report to check' }
 
   $report = [IO.File]::ReadAllText($reportF)
+  $reportJsonText = [IO.File]::ReadAllText($reportJson)
   $manifestText = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllText($manifest) } else { '' }
 
   # ---------------------------------------------------------------- content
@@ -133,6 +146,15 @@ try {
   Check 'browser URL is flagged'               ($report -match 'vape\.gg')
   Check 'findings rollup is at the top'        ($report -match 'FINDINGS AT A GLANCE')
   Check 'rollup repeats the jar finding'       ($report -match 'FINDINGS AT A GLANCE[\s\S]{0,4000}meteor-client')
+
+  # ---------------------------------------------------------------- JSON report validation
+  Check 'JSON report is valid' ($null -ne ($reportJsonText | ConvertFrom-Json -ErrorAction SilentlyContinue))
+  $json = $reportJsonText | ConvertFrom-Json
+  Check 'JSON has version field' ($json.version -eq 'v1.7.0')
+  Check 'JSON has summary section' ($null -ne $json.summary)
+  Check 'JSON summary has logHits' ($json.summary.logHits -ge 0)
+  Check 'JSON summary has chatHits' ($json.summary.chatHits -ge 0)
+  Check 'JSON has timeline array' ($json.timeline -is [array])
 
   # ---------------------------------------------------------------- manifest
   Check 'manifest records the report hash' ($manifestText -match 'Report SHA256 : ([0-9A-Fa-f]{64})')

@@ -1,0 +1,54 @@
+{
+  "ClientNames": [
+    "mycustomclient",
+    "anothercheat"
+  ],
+  "AmbiguousNames": [
+    "customword"
+  ],
+  "SpecialNames": [
+    "customclient[\\s_\\-]?v[0-9]"
+  ],
+  "ModuleTerms": [
+    "custommodule",
+    "myexploit"
+  ],
+  "ExploitTerms": [
+    "cve-2024-1234",
+    "log4j2-exploit"
+  ],
+  "CheatPackages": [
+    "com.mycustomclient",
+    "org.anothercheat"
+  ],
+  "SeeThroughKeys": [
+    "bedrock",
+    "obsidian"
+  ],
+  "ClientConfigNames": [
+    ".mycustomclient",
+    ".anothercheat"
+  ],
+  "JavaArgPatterns": [
+    {
+      "Rx": "(?i)-javaagent:\\S+",
+      "What": "Java agent (-javaagent)"
+    },
+    {
+      "Rx": "(?i)-agentlib:\\S+",
+      "What": "native agent (-agentlib)"
+    },
+    {
+      "Rx": "(?i)-agentpath:\\S+",
+      "What": "native agent (-agentpath)"
+    },
+    {
+      "Rx": "(?i)-Xbootclasspath(?:/a|/p)?:\\S+",
+      "What": "boot classpath override"
+    },
+    {
+      "Rx": "(?i)-Dfml\\.coreMods\\.load=\\S+",
+      "What": "Forge coremod injection"
+    }
+  ]
+}

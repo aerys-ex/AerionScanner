@@ -50,6 +50,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 Inside the results zip:
 
 - `report.txt` - findings at a glance, summary, timeline, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, client config folders, Recycle Bin, UserAssist, Run dialog, jump lists, browser history, Recent and Prefetch
+- `report.json` - machine-readable JSON version of the report for programmatic ingestion by staff tools/dashboards
 - `manifest.txt` - SHA-256 of every collected file and of `report.txt`, plus the machine, user, OS, PowerShell version and switches used. Re-hash a file with `Get-FileHash <path> -Algorithm SHA256` and compare.
 - `logs\` - copies of the collected logs (including any recovered from the Recycle Bin or a shadow copy)
 - `crash-reports\` - copies of the newest crash reports from each instance
@@ -63,7 +64,18 @@ Options and extra folders:
 - **Deep jar and pack inspection:** add `-DeepJars` (metadata, class packages, Java-agent manifests, nested jars and resource-pack transparency).
 - **Admin forensics:** add `-Forensics` (or use `RunSS-Forensics.bat`).
 - **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push, together with `tests\e2e.ps1`, which builds a fake Windows profile, runs the real script against it and checks the report and manifest.
-- **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine.
+- **Dry-run (preview):** add `-WhatIf` to show what would be collected without writing any files. Useful for auditing the scan scope before a screenshare.
+- **Time filter:** add `-Since 2026-01-01T12:00:00` to only collect files modified after the given timestamp (ISO 8601 format). Useful for re-scans after a player "cleans up."
+- **Custom detections:** add `-CustomDetections .\detections.json` to load server-specific cheat names, module terms, and Java argument patterns. See `detections.example.json` for the schema.
+- **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine. Example:
+  ```
+  # Scan a custom launcher profile folder
+  %APPDATA%\MyCustomLauncher\profiles
+  # Scan a USB drive mount point
+  D:\Minecraft
+  # Comment at end of line is fine
+  ~\Games\Minecraft  # my portable instance
+  ```
 
 ## Launchers and clients checked
 
