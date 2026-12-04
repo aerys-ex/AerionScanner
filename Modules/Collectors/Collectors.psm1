@@ -152,6 +152,9 @@ function Get-LogText($path, $ext) {
 }
 
 function Collect-Logs([ScanContext] $ctx, [string[]] $roots, [int] $recentCount, [string] $logsOut, [string] $otherHome) {
+    if (-not $roots -or $roots.Count -eq 0) {
+        return @{ Copied = @(); Failed = @(); LogDirs = @() }
+    }
     $logDirs = @(foreach ($r in $roots) {
         Find-NamedDirs $r @('logs') 6 'logs folder search' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen
     }) | Sort-Object -Unique
@@ -823,7 +826,7 @@ function Collect-InstanceNames([ScanContext] $ctx, [string[]] $instanceDirs) {
 # ======================================================================
 # Client Config Folders Outside Instances
 # ======================================================================
-function Collect-ClientConfigs([ScanContext] $ctx, [string[]] $userHomes) {
+function Collect-ClientConfigs([ScanContext] $ctx, [object[]] $userHomes) {
     $secCfg = New-Object System.Collections.Generic.List[string]
     $cfgHits = 0
     $clientConfigNames = Get-ClientConfigNames
@@ -951,7 +954,7 @@ function Collect-RunDialog([ScanContext] $ctx, [string[]] $hkuBases) {
 # ======================================================================
 # Jump Lists
 # ======================================================================
-function Collect-JumpLists([ScanContext] $ctx, [string[]] $userHomes) {
+function Collect-JumpLists([ScanContext] $ctx, [object[]] $userHomes) {
     $secJump = New-Object System.Collections.Generic.List[string]
     $jumpHits = 0; $jumpChecked = 0
     foreach ($u in $userHomes) {
@@ -1017,7 +1020,7 @@ function Get-UrlCandidates([string] $text) {
     return $out
 }
 
-function Collect-BrowserHistory([ScanContext] $ctx, [string[]] $userHomes) {
+function Collect-BrowserHistory([ScanContext] $ctx, [object[]] $userHomes) {
     $secBrowser = New-Object System.Collections.Generic.List[string]
     $browserHits = 0; $browserFiles = 0
     $browserPaths = New-Object System.Collections.Generic.List[string]
@@ -1134,7 +1137,7 @@ function Collect-UsnJournal([ScanContext] $ctx, [bool] $isAdmin) {
 # ======================================================================
 # Cheat-looking Files/Folders (Name Scan)
 # ======================================================================
-function Collect-NameScan([ScanContext] $ctx, [string[]] $roots, [string[]] $userHomes) {
+function Collect-NameScan([ScanContext] $ctx, [string[]] $roots, [object[]] $userHomes) {
     $nameHits = New-Object System.Collections.Generic.List[string]
     $ambiguousNames = Get-AmbiguousNames
 
@@ -1179,7 +1182,7 @@ function Collect-NameScan([ScanContext] $ctx, [string[]] $roots, [string[]] $use
 # ======================================================================
 # Recent Files (Windows Recent)
 # ======================================================================
-function Collect-RecentFiles([ScanContext] $ctx, [string[]] $userHomes) {
+function Collect-RecentFiles([ScanContext] $ctx, [object[]] $userHomes) {
     $secRecent = New-Object System.Collections.Generic.List[string]
     foreach ($u in $userHomes) {
         $recentDir = Join-Path $u.AppData 'Microsoft\Windows\Recent'
@@ -1265,7 +1268,7 @@ function Collect-JavaProcesses([ScanContext] $ctx) {
 # ======================================================================
 # Launcher Profiles
 # ======================================================================
-function Collect-LauncherProfiles([ScanContext] $ctx, [string[]] $userHomes) {
+function Collect-LauncherProfiles([ScanContext] $ctx, [object[]] $userHomes) {
     $secProf = New-Object System.Collections.Generic.List[string]
     $profChecked = 0; $profHits = 0
     foreach ($u in $userHomes) {

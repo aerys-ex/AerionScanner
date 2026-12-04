@@ -261,7 +261,7 @@ function Build-TextReport([ScanContext] $ctx, [hashtable] $results) {
     $rep.Add("== Paths that could not be read (access denied / locked / gone) ==")
     if ($ctx.ReadErrorCount -eq 0) { $rep.Add('  none') } else {
         foreach ($x in $ctx.ReadErrors) { $rep.Add($x) }
-        if ($ctx.ReadErrorCount -gt $ctx.ReadErrors.Count) { $rep.Add("  ... $($ctx.ReadErrorCount - $ctx.ReadErrors.Count) more not shown") }
+        if ($ctx.ReadErrorCount.Count -gt $ctx.ReadErrors.Count) { $rep.Add("  ... $($ctx.ReadErrorCount.Count - $ctx.ReadErrors.Count) more not shown") }
     }
     if ($results.Failed.Count -gt 0) {
         $rep.Add("")

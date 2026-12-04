@@ -182,6 +182,10 @@ function Invoke-AerionScanner {
     $launcherList = $discovery.LauncherList
     $ctx.RootsAll = $rootsAll
 
+    if ($roots.Count -eq 0) {
+        Write-Host 'No Minecraft/launcher roots found. Nothing to scan.' -ForegroundColor Yellow
+    }
+
     # ======================================================================
     # 2. Collect Logs
     # ======================================================================
@@ -201,14 +205,14 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 3. Shadow Copies (-Forensics)
     # ======================================================================
-    $shadowResult = Collect-ShadowCopies $ctx $isAdmin $rootsAll $logsOut
+    try { $shadowResult = Collect-ShadowCopies $ctx $isAdmin $rootsAll $logsOut } catch { Write-Host "Error in Collect-ShadowCopies: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secShadow = $shadowResult.Section
     $shadowLogsRecovered = $shadowResult.Recovered
 
     # ======================================================================
     # 4. Recycle Bin
     # ======================================================================
-    $binResult = Collect-RecycleBin $ctx $DeepJars $logsOut
+    try { $binResult = Collect-RecycleBin $ctx $DeepJars $logsOut } catch { Write-Host "Error in Collect-RecycleBin: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secBin = $binResult.Section
     $secBinMods = $binResult.Mods
     $secBinLogs = $binResult.Logs
@@ -223,7 +227,7 @@ function Invoke-AerionScanner {
     # 5. Scan Logs (Keyword Hits + Mod Lists)
     # ======================================================================
     Write-Host "Scanning $($copied.Count) copied log file(s)..."
-    $scanResult = Scan-Logs $ctx $copied $maxLogLines
+    try { $scanResult = Scan-Logs $ctx $copied $maxLogLines } catch { Write-Host "Error in Scan-Logs: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secHits = $scanResult.Hits
     $secMods = $scanResult.Mods
     $logHits = $scanResult.LogHits
@@ -235,7 +239,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 6. Mods Folders & Versions
     # ======================================================================
-    $jarResult = Collect-ModJarsAndVersions $ctx $instanceDirs
+    try { $jarResult = Collect-ModJarsAndVersions $ctx $instanceDirs } catch { Write-Host "Error in Collect-ModJarsAndVersions: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secJars = $jarResult.Jars
     $secVers = $jarResult.Versions
     $flaggedJars = $jarResult.FlaggedJars
@@ -246,7 +250,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 7. Resource Packs (-DeepJars)
     # ======================================================================
-    $packResult = Collect-ResourcePacks $ctx $instanceDirs
+    try { $packResult = Collect-ResourcePacks $ctx $instanceDirs } catch { Write-Host "Error in Collect-ResourcePacks: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secPacks = $packResult.Section
     $packsChecked = $packResult.Checked
     $packFindings = $packResult.Findings
@@ -256,7 +260,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 8. Crash Reports
     # ======================================================================
-    $crashResult = Collect-CrashReports $ctx $instanceDirs $crashOut
+    try { $crashResult = Collect-CrashReports $ctx $instanceDirs $crashOut } catch { Write-Host "Error in Collect-CrashReports: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secCrash = $crashResult.Section
     $crashHits = $crashResult.Hits
     $crashFiles = $crashResult.Files
@@ -265,14 +269,14 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 9. Instance Name Scans
     # ======================================================================
-    $instResult = Collect-InstanceNames $ctx $instanceDirs
+    try { $instResult = Collect-InstanceNames $ctx $instanceDirs } catch { Write-Host "Error in Collect-InstanceNames: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secInst = $instResult.Section
     $instNameHits = $instResult.Hits
 
     # ======================================================================
     # 10. Client Config Folders Outside Instances
     # ======================================================================
-    $cfgResult = Collect-ClientConfigs $ctx $userHomes
+    try { $cfgResult = Collect-ClientConfigs $ctx $userHomes } catch { Write-Host "Error in Collect-ClientConfigs: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secCfg = $cfgResult.Section
     $cfgHits = $cfgResult.Hits
 
@@ -286,7 +290,7 @@ function Invoke-AerionScanner {
             if ($sku.PSChildName -match '^S-1-5-21-') { $hkuBases.Add("Registry::HKEY_USERS\$($sku.PSChildName)") }
         }
     } catch {}
-    $uaResult = Collect-UserAssist $ctx $hkuBases
+    try { $uaResult = Collect-UserAssist $ctx $hkuBases } catch { Write-Host "Error in Collect-UserAssist: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secUA = $uaResult.Section
     $uaHits = $uaResult.Hits
     $uaChecked = $uaResult.Checked
@@ -294,7 +298,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 12. Run Dialog & Typed Paths
     # ======================================================================
-    $runResult = Collect-RunDialog $ctx $hkuBases
+    try { $runResult = Collect-RunDialog $ctx $hkuBases } catch { Write-Host "Error in Collect-RunDialog: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secRun = $runResult.Section
     $runHits = $runResult.Hits
     $runChecked = $runResult.Checked
@@ -302,7 +306,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 13. Jump Lists
     # ======================================================================
-    $jumpResult = Collect-JumpLists $ctx $userHomes
+    try { $jumpResult = Collect-JumpLists $ctx $userHomes } catch { Write-Host "Error in Collect-JumpLists: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secJump = $jumpResult.Section
     $jumpHits = $jumpResult.Hits
     $jumpChecked = $jumpResult.Checked
@@ -310,7 +314,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 14. Browser History
     # ======================================================================
-    $browserResult = Collect-BrowserHistory $ctx $userHomes
+    try { $browserResult = Collect-BrowserHistory $ctx $userHomes } catch { Write-Host "Error in Collect-BrowserHistory: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secBrowser = $browserResult.Section
     $browserHits = $browserResult.Hits
     $browserFiles = $browserResult.Files
@@ -318,7 +322,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 15. NTFS USN Journal (-Forensics)
     # ======================================================================
-    $usnResult = Collect-UsnJournal $ctx $isAdmin
+    try { $usnResult = Collect-UsnJournal $ctx $isAdmin } catch { Write-Host "Error in Collect-UsnJournal: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secUsn = $usnResult.Section
     $usnHits = $usnResult.Hits
     $usnRecords = $usnResult.Records
@@ -326,25 +330,25 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 16. Name Scan (Cheat-looking files/folders)
     # ======================================================================
-    $nameResult = Collect-NameScan $ctx $roots $userHomes
+    try { $nameResult = Collect-NameScan $ctx $roots $userHomes } catch { Write-Host "Error in Collect-NameScan: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $nameHitList = $nameResult.List
 
     # ======================================================================
     # 17. Recent Files
     # ======================================================================
-    $recentResult = Collect-RecentFiles $ctx $userHomes
+    try { $recentResult = Collect-RecentFiles $ctx $userHomes } catch { Write-Host "Error in Collect-RecentFiles: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secRecent = $recentResult.Section
 
     # ======================================================================
     # 18. Prefetch
     # ======================================================================
-    $preResult = Collect-Prefetch $ctx
+    try { $preResult = Collect-Prefetch $ctx } catch { Write-Host "Error in Collect-Prefetch: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secPre = $preResult.Section
 
     # ======================================================================
     # 19. Running Java Processes
     # ======================================================================
-    $procResult = Collect-JavaProcesses $ctx
+    try { $procResult = Collect-JavaProcesses $ctx } catch { Write-Host "Error in Collect-JavaProcesses: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secProc = $procResult.Section
     $procChecked = $procResult.Checked
     $procHits = $procResult.Hits
@@ -352,7 +356,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 20. Launcher Profiles
     # ======================================================================
-    $profResult = Collect-LauncherProfiles $ctx $userHomes
+    try { $profResult = Collect-LauncherProfiles $ctx $userHomes } catch { Write-Host "Error in Collect-LauncherProfiles: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secProf = $profResult.Section
     $profChecked = $profResult.Checked
     $profHits = $profResult.Hits
@@ -451,7 +455,13 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 23. Write Reports
     # ======================================================================
-    $writeResult = Write-Reports $ctx $results $out $NoZip $compName -WhatIf:$WhatIf
+    try {
+        $writeResult = Write-Reports $ctx $results $out $NoZip $compName -WhatIf:$WhatIf
+    } catch {
+        Write-Host "Error in Write-Reports: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "Stack trace: $($_.ScriptStackTrace)" -ForegroundColor Red
+        throw
+    }
 
     if ($WhatIf) {
         Write-Host ''
