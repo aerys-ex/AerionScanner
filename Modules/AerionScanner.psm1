@@ -174,7 +174,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 1. Discover Launchers & Instances
     # ======================================================================
-    $discovery = Discover-Launchers $ctx $userHomes $ctx.RootsAll $Quick $up
+    try { $discovery = Discover-Launchers $ctx $userHomes $ctx.RootsAll $Quick $up } catch { Write-Host "Error in Discover-Launchers: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $roots = $discovery.Roots
     $rootsAll = $discovery.RootsAll
     $discovered = $discovery.Discovered

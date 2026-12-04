@@ -1357,23 +1357,31 @@ function Discover-Launchers([ScanContext] $ctx, [string[]] $userHomes, [string[]
         $folderNames = @('.minecraft','instances','MultiMC','PolyMC','PrismLauncher','ATLauncher','GDLauncher','TLauncher','.tlauncher','HMCL','.hmcl','PCL')
         $bases = @()
         foreach ($u in $userHomes) {
-            foreach ($sub in 'Desktop','Downloads','Documents','Games') { $bases += (Join-Path $u.Home $sub) }
-            $od = Join-Path $u.Home 'OneDrive'
-            if (Test-Path -LiteralPath $od) { foreach ($sub in 'Desktop','Downloads','Documents') { $bases += (Join-Path $od $sub) } }
+            try {
+                foreach ($sub in 'Desktop','Downloads','Documents','Games') { $bases += (Join-Path $u.Home $sub) }
+                $od = Join-Path $u.Home 'OneDrive'
+                if (Test-Path -LiteralPath $od) { foreach ($sub in 'Desktop','Downloads','Documents') { $bases += (Join-Path $od $sub) } }
+            } catch { $err = $_.Exception.Message; Write-Host ("  base setup failed for {0}: {1}" -f $u.Home, $err) -ForegroundColor Yellow }
         }
-        if ($env:OneDrive) { foreach ($sub in 'Desktop','Downloads','Documents') { $bases += (Join-Path $env:OneDrive $sub) } }
+        if ($env:OneDrive) { 
+            try { foreach ($sub in 'Desktop','Downloads','Documents') { $bases += (Join-Path $env:OneDrive $sub) } } 
+            catch { $err = $_.Exception.Message; Write-Host ("  OneDrive setup failed: {0}" -f $err) -ForegroundColor Yellow }
+        }
         foreach ($b in ($bases | Sort-Object -Unique)) {
             if (Test-Path -LiteralPath $b) {
                 Write-Host "  looking in $b"
-                $discovered += Find-NamedDirs $b $folderNames 4 'launcher folder search' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen
+                try { $discovered += Find-NamedDirs $b $folderNames 4 'launcher folder search' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen } catch { $err = $_.Exception.Message; Write-Host ("  search failed on {0}: {1}" -f $b, $err) -ForegroundColor Yellow }
             }
         }
         foreach ($drive in [IO.DriveInfo]::GetDrives()) {
-            if (($drive.DriveType -eq 'Fixed' -or $drive.DriveType -eq 'Removable') -and $drive.IsReady) {
-                $root = $drive.RootDirectory.FullName
-                Write-Host "  looking on $root"
-                $discovered += Find-NamedDirs $root $folderNames 4 'launcher folder search' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen
-            }
+            try {
+                if (($drive.DriveType -eq 'Fixed' -or $drive.DriveType -eq 'Removable') -and $drive.IsReady) {
+                    $root = $drive.RootDirectory.FullName
+                    if (-not $root) { continue }
+                    Write-Host "  looking on $root"
+                    try { $discovered += Find-NamedDirs $root $folderNames 4 'launcher folder search' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen } catch { $err = $_.Exception.Message; Write-Host ("  search failed on {0}: {1}" -f $root, $err) -ForegroundColor Yellow }
+                }
+            } catch { $err = $_.Exception.Message; Write-Host ("  drive enumeration failed: {0}" -f $err) -ForegroundColor Yellow }
         }
         $discovered = @($discovered | Sort-Object -Unique)
         Write-Host "  search finished in $([int]((Get-Date) - $searchStart).TotalSeconds)s"
