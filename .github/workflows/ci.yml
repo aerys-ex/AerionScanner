@@ -10,11 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup PowerShell 5.1
-        uses: actions/setup-powershell@v1
-        with:
-          version: '5.1'
-
       - name: PowerShell lint (parse + analyzer errors)
         shell: powershell
         run: |
