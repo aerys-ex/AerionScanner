@@ -8,7 +8,7 @@ jobs:
   lint-and-selftest:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: PowerShell lint (parse + analyzer errors)
         shell: powershell
@@ -34,11 +34,19 @@ jobs:
           & .\AerionScanner.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Dry-run test (WhatIf)
+      - name: Dry-run test (WhatIf writes nothing)
         shell: powershell
         run: |
           & .\AerionScanner.ps1 -WhatIf -Quick -DeepJars
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (Test-Path .\AerionScanner_Results) {
+            Write-Error "WhatIf wrote a results folder"
+            exit 1
+          }
+          if (@(Get-ChildItem -Filter 'AerionScanner_Results_*.zip' -File -ErrorAction SilentlyContinue).Count -gt 0) {
+            Write-Error "WhatIf wrote a zip"
+            exit 1
+          }
 
       - name: End-to-end test (fake profile, real script)
         shell: powershell

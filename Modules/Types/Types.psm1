@@ -108,6 +108,9 @@ class ScanContext {
     [bool]             $DeepJars
     [bool]             $NoZip
     [bool]             $NoOpen
+    [bool]             $WhatIf
+    [bool]             $HasSince
+    [DateTime]         $SinceTime
     [int]              $MaxLogLines
     [string[]]         $ExtraRoots
     [string[]]         $UserHomes
@@ -124,6 +127,7 @@ class ScanContext {
     [int]              $PacksChecked
     [int]              $PackFindings
     [System.Collections.Generic.List[DetectionResult]] $AllDetections
+    [System.Collections.Generic.List[CollectedFile]] $Copied
     [hashtable]        $KeywordCounts
     [int]              $KeywordTotal
 
@@ -138,6 +142,7 @@ class ScanContext {
         $this.PacksChecked = 0
         $this.PackFindings = 0
         $this.AllDetections = New-Object System.Collections.Generic.List[DetectionResult]
+        $this.Copied = New-Object System.Collections.Generic.List[CollectedFile]
         $this.KeywordCounts = @{}
         $this.KeywordTotal = 0
     }

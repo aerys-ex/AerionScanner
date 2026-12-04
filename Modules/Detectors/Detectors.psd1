@@ -1,5 +1,5 @@
 @{
-    ModuleVersion = '1.7.0'
+    ModuleVersion = '1.7.1'
     RootModule = 'Detectors.psm1'
     FunctionsToExport = @(
         'Initialize-Detectors'
@@ -30,7 +30,7 @@
         PSData = @{
             Tags = @('Minecraft', 'Forensics', 'Scanner')
             LicenseUri = 'https://opensource.org/licenses/MIT'
-            ProjectUri = 'https://github.com/Agio12/AerionScanner'
+            ProjectUri = 'https://github.com/aerys-ex/AerionScanner'
         }
     }
 }

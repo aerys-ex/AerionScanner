@@ -116,6 +116,20 @@ function Add-Timeline([object] $when, [string] $kind, [string] $what, [string] $
 # ======================================================================
 # Log Collection
 # ======================================================================
+function Test-Since([ScanContext] $ctx, $item) {
+    if (-not $ctx.HasSince) { return $true }
+    $t = $null
+    if ($item -is [DateTime]) { $t = $item }
+    elseif ($null -ne $item) {
+        try {
+            $prop = $item.PSObject.Properties['LastWriteTime']
+            if ($prop) { $t = $prop.Value }
+        } catch {}
+    }
+    if (-not $t) { return $true }
+    return ($t -ge $ctx.SinceTime)
+}
+
 function Copy-Safe($src, $dest, $time) {
     try { Copy-Item -LiteralPath $src -Destination $dest -ErrorAction Stop; return $true } catch {}
     $in = $null; $o = $null
@@ -168,6 +182,7 @@ function Collect-Logs([ScanContext] $ctx, [string[]] $roots, [int] $recentCount,
             Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.gz' } |
             ForEach-Object { $_ | Add-Member -NotePropertyName Instance -NotePropertyValue $label -PassThru }
     }) | Sort-Object FullName -Unique
+    if ($ctx.HasSince) { $logs = @($logs | Where-Object { Test-Since $ctx $_ }) }
 
     Add-ReadErrors $logFileErrs 'logs listing' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen
 
@@ -183,7 +198,11 @@ function Collect-Logs([ScanContext] $ctx, [string[]] $roots, [int] $recentCount,
         $name = ('{0}-{1}-{2}' -f $i, $f.Instance, $f.Name) -replace '[\\/:*?"<>|]', '_'
         if ($name.Length -gt 100) { $name = $name.Substring(0, 100) }
         $dest = Join-Path $logsOut $name
-        if (Copy-Safe $f.FullName $dest $f.LastWriteTime) {
+        if ($ctx.WhatIf) {
+            # Preview: read the original in place, write nothing.
+            $copied += [CollectedFile]::new($f.FullName, $name, $f.FullName, $f.LastWriteTime, $f.Extension, $f.Length)
+            Add-Timeline $f.LastWriteTime 'log' "$($f.Name) last written ($($f.FullName))" $f.FullName $ctx.Timeline
+        } elseif (Copy-Safe $f.FullName $dest $f.LastWriteTime) {
             try { (Get-Item -LiteralPath $dest -Force).Attributes = [IO.FileAttributes]::Normal } catch {}
             $size = (New-Object IO.FileInfo $dest).Length
             $copied += [CollectedFile]::new($dest, $name, $f.FullName, $f.LastWriteTime, $f.Extension, $size)
@@ -244,7 +263,14 @@ function Collect-ShadowCopies([ScanContext] $ctx, [bool] $isAdmin, [string[]] $s
                             if ($name.Length -gt 100) { $name = $name.Substring(0, 100) }
                             $dest = Join-Path $logsOut $name
                             $when = [IO.File]::GetLastWriteTime($sf)
-                            if (Copy-Safe $sf $dest $when) {
+                            if (-not (Test-Since $ctx $when)) { continue }
+                            if ($ctx.WhatIf) {
+                                $ctx.Copied.Add([CollectedFile]::new($sf, $name, $sf, $when, [IO.Path]::GetExtension($leaf), 0))
+                                $shadowLogsRecovered++
+                                $foundInCopy++
+                                $secShadow.Add("     would recover $leaf  (from $sroot\logs)")
+                                Add-Timeline $when 'shadow copy' "$leaf from $sroot\logs" $sf $ctx.Timeline
+                            } elseif (Copy-Safe $sf $dest $when) {
                                 $size = (New-Object IO.FileInfo $dest).Length
                                 $ctx.Copied += [CollectedFile]::new($dest, $name, $sf, $when, [IO.Path]::GetExtension($leaf), $size)
                                 $shadowLogsRecovered++
@@ -256,7 +282,10 @@ function Collect-ShadowCopies([ScanContext] $ctx, [bool] $isAdmin, [string[]] $s
                     }
                     $smods = Join-Path $sroot 'mods'
                     if ([IO.Directory]::Exists($smods)) {
-                        $jars = @([IO.Directory]::GetFiles($smods) | Where-Object { $_ -match '(?i)\.jar(\.disabled)?$' })
+                        $jars = @([IO.Directory]::GetFiles($smods) | Where-Object {
+                            if ($_ -notmatch '(?i)\.jar(\.disabled)?$') { return $false }
+                            try { return (Test-Since $ctx ([IO.File]::GetLastWriteTime($_))) } catch { return $true }
+                        })
                         if ($jars.Count -gt 0) {
                             $foundInCopy++
                             $secShadow.Add("     mods folder with $($jars.Count) jar(s): $smods")
@@ -322,6 +351,7 @@ function Collect-RecycleBin([ScanContext] $ctx, [bool] $deepJars, [string] $logs
                 $binChecked++
                 $info = Read-RecycleInfo $it.FullName
                 if (-not $info -or -not $info.Path) { continue }
+                if (-not (Test-Since $ctx $info.Deleted)) { continue }
                 $k = Test-HitFast $info.Path
                 if ($k) {
                     $binHits++
@@ -370,7 +400,11 @@ function Collect-RecycleBin([ScanContext] $ctx, [bool] $deepJars, [string] $logs
                         $rname = ('recycle-{0}-{1}' -f ($ctx.Copied.Count + 1), $rf.Name) -replace '[\\/:*?"<>|]', '_'
                         if ($rname.Length -gt 100) { $rname = $rname.Substring(0, 100) }
                         $rdest = Join-Path $logsOut $rname
-                        if (Copy-Safe $rf.FullName $rdest $info.Deleted) {
+                        if ($ctx.WhatIf) {
+                            $ctx.Copied.Add([CollectedFile]::new($rf.FullName, $rname, "$($rf.FullName) (deleted from $($info.Path))", $info.Deleted, $rf.Extension, 0))
+                            $binLogsRecovered++
+                            Add-Timeline $info.Deleted 'recovered log' "$($rf.Name) from $($info.Path)" $rf.FullName $ctx.Timeline
+                        } elseif (Copy-Safe $rf.FullName $rdest $info.Deleted) {
                             try { (Get-Item -LiteralPath $rdest -Force).Attributes = [IO.FileAttributes]::Normal } catch {}
                             $size = (New-Object IO.FileInfo $rdest).Length
                             $ctx.Copied += [CollectedFile]::new($rdest, $rname, "$($rf.FullName) (deleted from $($info.Path))", $info.Deleted, $rf.Extension, $size)
@@ -663,7 +697,7 @@ function Collect-ResourcePacks([ScanContext] $ctx, [string[]] $instanceDirs) {
             if (-not (Test-Path -LiteralPath $pdir) -or $seenPacks[$pdir]) { continue }
             $seenPacks[$pdir] = $true
             $secPacks.Add("  -- $pdir")
-            $items = @(Get-ChildItem -LiteralPath $pdir -Force -ErrorAction SilentlyContinue -ErrorVariable +packErrs | Sort-Object LastWriteTime -Descending)
+            $items = @(Get-ChildItem -LiteralPath $pdir -Force -ErrorAction SilentlyContinue -ErrorVariable +packErrs | Where-Object { Test-Since $ctx $_ } | Sort-Object LastWriteTime -Descending)
             foreach ($it in $items) {
                 if ($packsChecked -ge 60) { $secPacks.Add('  ... more packs not checked (cap 60)'); break }
                 $isDir = [bool]$it.PSIsContainer
@@ -714,6 +748,7 @@ function Collect-CrashReports([ScanContext] $ctx, [string[]] $instanceDirs, [str
         $cr = Join-Path $inst 'crash-reports'
         if (-not (Test-Path -LiteralPath $cr)) { continue }
         $files = @(Get-ChildItem -LiteralPath $cr -File -Force -Filter *.txt -ErrorAction SilentlyContinue -ErrorVariable +crashErrs |
+            Where-Object { Test-Since $ctx $_ } |
             Sort-Object LastWriteTime -Descending | Select-Object -First 15)
         if ($files.Count -eq 0) { continue }
         $crashFiles += $files.Count
@@ -752,7 +787,7 @@ function Collect-CrashReports([ScanContext] $ctx, [string[]] $instanceDirs, [str
                 }
             }
             if ($fileHitCount -gt $shown) { $secCrash.Add("     ... $($fileHitCount - $shown) more hits in $($f.Name)") }
-            if ($idx -le 5) {
+            if ($idx -le 5 -and -not $ctx.WhatIf) {
                 try {
                     if (-not (Test-Path -LiteralPath $crashOut)) { New-Item -ItemType Directory -Force -Path $crashOut | Out-Null }
                     $cname = ('{0}-{1}' -f (Get-InstLabel $inst), $f.Name) -replace '[\\/:*?"<>|]', '_'
@@ -830,9 +865,10 @@ function Collect-ClientConfigs([ScanContext] $ctx, [object[]] $userHomes) {
             foreach ($cn in $clientConfigNames) {
                 $cp = Join-Path $root $cn
                 if (-not [IO.Directory]::Exists($cp)) { continue }
-                $cfgHits++
-                $when = ''
+                $when = $null
                 try { $when = [IO.Directory]::GetLastWriteTime($cp) } catch {}
+                if (-not (Test-Since $ctx $when)) { continue }
+                $cfgHits++
                 $secCfg.Add("  $cp  (client config folder, last changed $when)")
                 Add-Timeline $when 'config folder' "$cp last changed" $cp $ctx.Timeline
             }
@@ -1136,6 +1172,7 @@ function Collect-NameScan([ScanContext] $ctx, [string[]] $roots, [object[]] $use
 
     function Add-NameHits($items) {
         foreach ($it in $items) {
+            if (-not (Test-Since $ctx $it)) { continue }
             $k = Test-HitFast $it.Name
             if ($k) { $nameHits.Add("  $($it.FullName)  (match: $k, modified $($it.LastWriteTime))") }
         }
@@ -1152,6 +1189,7 @@ function Collect-NameScan([ScanContext] $ctx, [string[]] $roots, [object[]] $use
     }
     foreach ($r in $roots) {
         foreach ($it in (Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue -ErrorVariable +nameErrs)) {
+            if (-not (Test-Since $ctx $it)) { continue }
             $k = Test-HitFast $it.Name
             if (-not $k -and $it.PSIsContainer -and ($ambiguousNames -contains $it.Name)) { $k = "folder named '$($it.Name)'" }
             if ($k) { $nameHits.Add("  $($it.FullName)  (match: $k, modified $($it.LastWriteTime))") }
@@ -1180,6 +1218,7 @@ function Collect-RecentFiles([ScanContext] $ctx, [object[]] $userHomes) {
     foreach ($u in $userHomes) {
         $recentDir = Join-Path $u.AppData 'Microsoft\Windows\Recent'
         Get-ChildItem -LiteralPath $recentDir -Filter *.lnk -Force -ErrorAction SilentlyContinue -ErrorVariable +recentErrs | ForEach-Object {
+            if (-not (Test-Since $ctx $_)) { return }
             $k = Test-HitFast $_.Name
             $how = 'name'
             if (-not $k) {
@@ -1431,7 +1470,7 @@ function Collect-ModJarsAndVersions([ScanContext] $ctx, [string[]] $instanceDirs
         if ((Test-Path -LiteralPath $modsDir) -and -not $seenMods[$modsDir]) {
             $seenMods[$modsDir] = $true
             $secJars.Add("  -- $modsDir")
-            Get-ChildItem -LiteralPath $modsDir -File -Force -ErrorAction SilentlyContinue -ErrorVariable +modErrs | ForEach-Object {
+            Get-ChildItem -LiteralPath $modsDir -File -Force -ErrorAction SilentlyContinue -ErrorVariable +modErrs | Where-Object { Test-Since $ctx $_ } | ForEach-Object {
                 $k = Test-HitFast $_.Name
                 if ($k) { $flaggedJars++; $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))  <-- FLAGGED ($k)") }
                 else    { $secJars.Add("     $($_.Name)  ($($_.LastWriteTime))") }
@@ -1453,7 +1492,7 @@ function Collect-ModJarsAndVersions([ScanContext] $ctx, [string[]] $instanceDirs
         if ((Test-Path -LiteralPath $verDir) -and -not $seenVers[$verDir]) {
             $seenVers[$verDir] = $true
             $secVers.Add("  -- $verDir")
-            Get-ChildItem -LiteralPath $verDir -Directory -Force -ErrorAction SilentlyContinue -ErrorVariable +verErrs | ForEach-Object {
+            Get-ChildItem -LiteralPath $verDir -Directory -Force -ErrorAction SilentlyContinue -ErrorVariable +verErrs | Where-Object { Test-Since $ctx $_ } | ForEach-Object {
                 $k = Test-HitFast $_.Name
                 if ($k) { $flaggedVers++; $secVers.Add("     $($_.Name)  <-- FLAGGED ($k)") } else { $secVers.Add("     $($_.Name)") }
             }

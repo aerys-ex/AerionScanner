@@ -96,18 +96,39 @@ try {
     [Text.Encoding]::ASCII.GetBytes("http://example.com/`0https://vape.gg/download?x=1`0https://modrinth.com/mod/sodium`0"))
 
   # ---------------------------------------------------------------- run it
-  $runDir = Join-Path $sandbox 'run'
-  [void][IO.Directory]::CreateDirectory($runDir)
-  $copy = Join-Path $runDir 'AerionScanner.ps1'
-  Copy-Item -LiteralPath $tool -Destination $copy -Force
-  # Copy Modules folder for the new modular structure
   $modulesSrc = Join-Path $repo 'Modules'
-  $modulesDst = Join-Path $runDir 'Modules'
-  Copy-Item -LiteralPath $modulesSrc -Destination $modulesDst -Recurse -Force
+  function New-RunCopy([string] $dir) {
+    [void][IO.Directory]::CreateDirectory($dir)
+    Copy-Item -LiteralPath $tool -Destination (Join-Path $dir 'AerionScanner.ps1') -Force
+    Copy-Item -LiteralPath $modulesSrc -Destination (Join-Path $dir 'Modules') -Recurse -Force
+    return $dir
+  }
+
+  $runDir = New-RunCopy (Join-Path $sandbox 'run')
+  $copy = Join-Path $runDir 'AerionScanner.ps1'
 
   $env:USERPROFILE  = $sandbox
   $env:APPDATA      = Join-Path $sandbox 'AppData\Roaming'
   $env:LOCALAPPDATA = Join-Path $sandbox 'AppData\Local'
+
+  # -WhatIf must preview the scan without writing a single file.
+  $whatifDir = New-RunCopy (Join-Path $sandbox 'whatif')
+  $wout = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $whatifDir 'AerionScanner.ps1') -WhatIf -Quick -DeepJars -NoZip -NoOpen 2>&1 | Out-String
+  $wcode = $LASTEXITCODE
+  Check 'WhatIf exits 0' ($wcode -eq 0) "exit code $wcode`n$wout"
+  Check 'WhatIf writes no results folder' (-not [IO.Directory]::Exists((Join-Path $whatifDir 'AerionScanner_Results')))
+  Check 'WhatIf writes no zip' (@(Get-ChildItem -LiteralPath $whatifDir -Filter '*.zip' -File -ErrorAction SilentlyContinue).Count -eq 0)
+  Check 'WhatIf previews the logs it would collect' ($wout -match 'Scanning [1-9][0-9]* copied log file')
+
+  # -Since must filter by file timestamp.
+  $sinceDir = New-RunCopy (Join-Path $sandbox 'since')
+  $sout = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sinceDir 'AerionScanner.ps1') -Since '2999-01-01T00:00:00' -Quick -DeepJars -NoZip -NoOpen 2>&1 | Out-String
+  $scode = $LASTEXITCODE
+  $srep = Join-Path $sinceDir 'AerionScanner_Results\report.txt'
+  Check 'Since run exits 0' ($scode -eq 0) "exit code $scode`n$sout"
+  Check 'Since run writes a report' ([IO.File]::Exists($srep))
+  Check 'Since future cutoff collects no logs' ($sout -match 'Scanning 0 copied log file')
+  Check 'Since future cutoff has no log hits' ([IO.File]::Exists($srep) -and -not ([IO.File]::ReadAllText($srep) -match 'killaura'))
 
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $output = & powershell -NoProfile -ExecutionPolicy Bypass -File $copy -Quick -DeepJars -NoZip -NoOpen 2>&1 | Out-String
@@ -147,7 +168,7 @@ try {
   # ---------------------------------------------------------------- JSON report validation
   Check 'JSON report is valid' ($null -ne ($reportJsonText | ConvertFrom-Json -ErrorAction SilentlyContinue))
   $json = $reportJsonText | ConvertFrom-Json
-  Check 'JSON has version field' ($json.version -eq 'v1.7.0')
+  Check 'JSON has version field' ($json.version -eq 'v1.7.1')
   Check 'JSON has summary section' ($null -ne $json.summary)
   Check 'JSON summary has logHits' ($json.summary.logHits -ge 0)
   Check 'JSON summary has chatHits' ($json.summary.chatHits -ge 0)

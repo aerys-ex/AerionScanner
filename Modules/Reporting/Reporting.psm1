@@ -391,6 +391,7 @@ function Write-Reports([ScanContext] $ctx, [hashtable] $results, [string] $outDi
     if ($ctx.Forensics) { $swUsed += '-Forensics' }
     if ($ctx.DeepJars) { $swUsed += '-DeepJars' }
     if ($ctx.NoZip) { $swUsed += '-NoZip' }
+    if ($ctx.HasSince) { $swUsed += ("-Since " + $ctx.SinceTime.ToString('yyyy-MM-ddTHH:mm:ss')) }
     if ($ctx.MaxLogLines -ne 300000) { $swUsed += "-MaxLogLines $($ctx.MaxLogLines)" }
     if ($swUsed.Count -eq 0) { $swUsed = @('(none)') }
 

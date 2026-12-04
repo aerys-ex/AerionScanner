@@ -64,8 +64,8 @@ Options and extra folders:
 - **Deep jar and pack inspection:** add `-DeepJars` (metadata, class packages, Java-agent manifests, nested jars and resource-pack transparency).
 - **Admin forensics:** add `-Forensics` (or use `RunSS-Forensics.bat`).
 - **Self-test:** `powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -SelfTest` runs the built-in detection/parser checks against fixtures and exits. It reads no user files and writes nothing; CI runs it on every push, together with `tests\e2e.ps1`, which builds a fake Windows profile, runs the real script against it and checks the report and manifest.
-- **Dry-run (preview):** add `-WhatIf` to show what would be collected without writing any files. Useful for auditing the scan scope before a screenshare.
-- **Time filter:** add `-Since 2026-01-01T12:00:00` to only collect files modified after the given timestamp (ISO 8601 format). Useful for re-scans after a player "cleans up."
+- **Dry-run (preview):** add `-WhatIf` to scan in place and print the report summary without writing any files or copying anything. Useful for auditing the scan scope before a screenshare.
+- **Time filter:** add `-Since 2026-01-01T12:00:00` to only collect files whose last-write time is after the given timestamp (ISO 8601 format). Applies to logs, jars, resource packs, crash reports, Recycle Bin entries, Recent shortcuts, name hits and client config folders; registry/browser history records keep their own timestamps. Useful for re-scans after a player "cleans up."
 - **Custom detections:** add `-CustomDetections .\detections.json` to load server-specific cheat names, module terms, and Java argument patterns. See `detections.example.json` for the schema.
 - **Extra folder:** create `extra_roots.txt` next to the script and put one path per line. Environment variables like `%APPDATA%` and `~` (your user folder) work, lines starting with `#` are ignored, and a `# comment` at the end of a line is fine. Example:
   ```

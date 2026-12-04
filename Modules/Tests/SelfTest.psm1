@@ -68,6 +68,16 @@ function Invoke-SelfTest {
         Assert-True 'timeline sorts newest first' ((($ctx.Timeline | Sort-Object Time -Descending)[0]).What -eq 'second')
         $ctx.Timeline.Clear()
 
+        # -Since filter: file timestamps, not names
+        $ctx.HasSince = $true
+        $ctx.SinceTime = [DateTime]'2026-01-01 00:00:00'
+        $oldFile = [pscustomobject]@{ LastWriteTime = [DateTime]'2025-12-31 23:59:59' }
+        $newFile = [pscustomobject]@{ LastWriteTime = [DateTime]'2026-01-01 00:00:01' }
+        Assert-True 'since filter drops older files' (-not (Test-Since $ctx $oldFile))
+        Assert-True 'since filter keeps newer files' (Test-Since $ctx $newFile)
+        Assert-True 'since filter keeps a missing timestamp' (Test-Since $ctx $null)
+        $ctx.HasSince = $false
+
         $urls = @(Get-UrlCandidates 'xxhttps://vape.gg/download?x=1yyhttps://modrinth.com/zz')
         Assert-True 'adjacent history URLs are split apart' (($urls.Count -eq 2) -and ($urls[0] -like 'https://vape.gg/*') -and ($urls[1] -like 'https://modrinth.com/*'))
 

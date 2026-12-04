@@ -1,5 +1,5 @@
 @{
-    ModuleVersion = '1.7.0'
+    ModuleVersion = '1.7.1'
     RootModule = 'AerionScanner.psm1'
     FunctionsToExport = @(
         'Invoke-AerionScanner'
@@ -18,7 +18,7 @@
         PSData = @{
             Tags = @('Minecraft', 'Forensics', 'Scanner')
             LicenseUri = 'https://opensource.org/licenses/MIT'
-            ProjectUri = 'https://github.com/Agio12/AerionScanner'
+            ProjectUri = 'https://github.com/aerys-ex/AerionScanner'
         }
     }
 }

@@ -22,18 +22,18 @@ function Invoke-AerionScanner {
     $ErrorActionPreference = 'SilentlyContinue'
     $ProgressPreference    = 'SilentlyContinue'
 
-    $version    = 'v1.7.0'
+    $version    = 'v1.7.1'
     $runStart   = Get-Date
     $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
     $scriptHash = 'unavailable'
     try { $scriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256 -ErrorAction Stop).Hash } catch {}
     $maxLogLines = if ($MaxLogLines -lt 0) { 0 } else { $MaxLogLines }
 
-    # Parse --since timestamp if provided
+    # Parse -Since timestamp if provided
     $sinceTime = $null
     if ($Since) {
         try { $sinceTime = [DateTime]::Parse($Since) } catch {
-            Write-Host "Invalid --since timestamp: $Since. Use ISO 8601 format (e.g., 2026-01-01T12:00:00)" -ForegroundColor Red
+            Write-Host "Invalid -Since timestamp: $Since. Use ISO 8601 format (e.g., 2026-01-01T12:00:00)" -ForegroundColor Red
             exit 1
         }
     }
@@ -159,6 +159,9 @@ function Invoke-AerionScanner {
     $ctx.DeepJars = $DeepJars
     $ctx.NoZip = $NoZip
     $ctx.NoOpen = $NoOpen
+    $ctx.WhatIf = [bool]$WhatIf
+    $ctx.HasSince = [bool]($null -ne $sinceTime)
+    if ($sinceTime) { $ctx.SinceTime = $sinceTime }
     $ctx.MaxLogLines = $maxLogLines
     $ctx.IsAdmin = $isAdmin
     $ctx.OtherHome = $otherHome
@@ -197,6 +200,7 @@ function Invoke-AerionScanner {
     $copied = $logResult.Copied
     $failed = $logResult.Failed
     $logDirs = $logResult.LogDirs
+    foreach ($c in $copied) { $ctx.Copied.Add($c) }
     foreach ($d in $logDirs) {
         $parent = Split-Path $d -Parent
         # Add instance if not already tracked
@@ -229,6 +233,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 5. Scan Logs (Keyword Hits + Mod Lists)
     # ======================================================================
+    $copied = @($ctx.Copied)
     Write-Host "Scanning $($copied.Count) copied log file(s)..."
     try { $scanResult = Scan-Logs $ctx $copied $maxLogLines } catch { Write-Host "Error in Scan-Logs: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $secHits = $scanResult.Hits
