@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # AerionScanner Shared Types
 # This module defines the core data structures used across all modules
 # Must be loaded first (listed first in NestedModules)

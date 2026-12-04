@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # AerionScanner Reporting
 # Report generation (text + JSON), manifest, zip, and findings rollup
 

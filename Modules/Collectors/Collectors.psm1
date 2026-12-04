@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # AerionScanner Collectors
 # All file system scanning, log copying, jar inspection, resource pack analysis, etc.
 

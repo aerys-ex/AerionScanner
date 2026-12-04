@@ -1,5 +1,5 @@
 @{
-    ModuleVersion = '1.7.1'
+    ModuleVersion = '1.7.2'
     RootModule = 'Types.psm1'
     FunctionsToExport = @()
     CmdletsToExport = @()

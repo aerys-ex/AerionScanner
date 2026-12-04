@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # AerionScanner Main Module
 # Orchestrates all modules to perform the scan
 
@@ -22,7 +24,7 @@ function Invoke-AerionScanner {
     $ErrorActionPreference = 'SilentlyContinue'
     $ProgressPreference    = 'SilentlyContinue'
 
-    $version    = 'v1.7.1'
+    $version    = 'v1.7.2'
     $runStart   = Get-Date
     $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
     $scriptHash = 'unavailable'

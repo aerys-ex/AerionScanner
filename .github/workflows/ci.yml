@@ -28,6 +28,12 @@ jobs:
             exit 1
           }
 
+      - name: Approved-verb lint (PSUseApprovedVerbs)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\approved-verbs.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Self-test (Windows PowerShell 5.1)
         shell: powershell
         run: |

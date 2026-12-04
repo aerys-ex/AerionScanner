@@ -168,7 +168,7 @@ try {
   # ---------------------------------------------------------------- JSON report validation
   Check 'JSON report is valid' ($null -ne ($reportJsonText | ConvertFrom-Json -ErrorAction SilentlyContinue))
   $json = $reportJsonText | ConvertFrom-Json
-  Check 'JSON has version field' ($json.version -eq 'v1.7.1')
+  Check 'JSON has version field' ($json.version -eq 'v1.7.2')
   Check 'JSON has summary section' ($null -ne $json.summary)
   Check 'JSON summary has logHits' ($json.summary.logHits -ge 0)
   Check 'JSON summary has chatHits' ($json.summary.chatHits -ge 0)

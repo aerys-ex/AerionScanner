@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 <#
 .SYNOPSIS
     AerionScanner - Read-only Minecraft log + deleted-evidence collector for screenshares.
@@ -51,7 +53,7 @@
     powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -CustomDetections .\my-detections.json
 
 .NOTES
-    Version: 1.7.1
+    Version: 1.7.2
     Author: Agio12 (ae.rys) and Nice_EX (nice_ex.)
     License: MIT
 #>
@@ -79,8 +81,16 @@ if (-not (Test-Path -LiteralPath $modulePath)) {
     exit 1
 }
 
-# Import the module
-Import-Module -Name $modulePath -Force -ErrorAction Stop
+# Import the module. -DisableNameChecking covers the root module; the nested
+# `using module` imports (Collectors/Reporting) still emit the approved-verb
+# warning, so silence the warning stream for the duration of the import.
+$previousWarningPreference = $WarningPreference
+$WarningPreference = 'SilentlyContinue'
+try {
+    Import-Module -Name $modulePath -Force -DisableNameChecking -ErrorAction Stop
+} finally {
+    $WarningPreference = $previousWarningPreference
+}
 
 # Invoke the scanner
 try {

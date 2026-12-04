@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # AerionScanner Detection Engine
 # All keyword matching, regex compilation, and hit testing logic
 

@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # AerionScanner Self-Test Module
 # Runs built-in detection/parser checks against fixtures
 
