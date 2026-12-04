@@ -163,4 +163,4 @@ Made by Agio12 (ex.aerys) and Nice_EX (nice_ex.)
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE).

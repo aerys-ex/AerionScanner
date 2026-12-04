@@ -24,7 +24,7 @@ function Invoke-AerionScanner {
     $ErrorActionPreference = 'SilentlyContinue'
     $ProgressPreference    = 'SilentlyContinue'
 
-    $version    = 'v1.7.2'
+    $version    = 'v1.7.3'
     $runStart   = Get-Date
     $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
     $scriptHash = 'unavailable'

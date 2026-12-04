@@ -1,5 +1,5 @@
 @{
-    ModuleVersion = '1.7.2'
+    ModuleVersion = '1.7.3'
     RootModule = 'Types.psm1'
     FunctionsToExport = @()
     CmdletsToExport = @()
@@ -10,11 +10,11 @@
     Description = 'Shared types for AerionScanner'
     PowerShellVersion = '5.1'
     CompatiblePSEditions = @('Desktop')
-    Copyright = '(c) 2026 Agio12 & Nice_EX. MIT License.'
+    Copyright = '(c) 2026 Agio12 & Nice_EX. AGPL-3.0 License.'
     PrivateData = @{
         PSData = @{
             Tags = @('Minecraft', 'Forensics', 'Scanner')
-            LicenseUri = 'https://opensource.org/licenses/MIT'
+            LicenseUri = 'https://www.gnu.org/licenses/agpl-3.0.html'
             ProjectUri = 'https://github.com/aerys-ex/AerionScanner'
         }
     }
