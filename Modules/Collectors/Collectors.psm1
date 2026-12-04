@@ -159,13 +159,6 @@ function Collect-Logs([ScanContext] $ctx, [string[]] $roots, [int] $recentCount,
         Find-NamedDirs $r @('logs') 6 'logs folder search' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen
     }) | Sort-Object -Unique
 
-    foreach ($d in $logDirs) {
-        $parent = Split-Path $d -Parent
-        if (-not $ctx.Timeline.Any({ $_.SourcePath -eq $parent })) {
-            # Instance tracking handled by caller
-        }
-    }
-
     $logs = @(foreach ($d in $logDirs) {
         $label = Get-Label $d
         if ($otherHome -and $d.StartsWith($otherHome, [StringComparison]::OrdinalIgnoreCase)) {
@@ -1333,12 +1326,13 @@ function Get-LauncherList($u) {
     )
 }
 
-function Discover-Launchers([ScanContext] $ctx, [string[]] $userHomes, [string[]] $rootsAll, [bool] $quick, [string] $up) {
+function Discover-Launchers([ScanContext] $ctx, [object[]] $userHomes, [string[]] $rootsAll, [bool] $quick, [string] $up, [string] $baseDir) {
     $launcherList = @()
     foreach ($u in $userHomes) { $launcherList += Get-LauncherList $u }
     $roots = @($launcherList | ForEach-Object { $_[1] })
 
-    $extra = Join-Path $PSScriptRoot 'extra_roots.txt'
+    if (-not $baseDir) { $baseDir = Split-Path -Parent $PSScriptRoot }
+    $extra = Join-Path $baseDir 'extra_roots.txt'
     if (Test-Path -LiteralPath $extra) {
         foreach ($line in Get-Content -LiteralPath $extra -ErrorAction SilentlyContinue) {
             $t = $line.Trim()

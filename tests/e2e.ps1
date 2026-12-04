@@ -117,9 +117,6 @@ try {
   # Write full output for debugging
   [IO.File]::WriteAllText((Join-Path $sandbox 'e2e_output.txt'), $output)
 
-  # Write full output for debugging
-  [IO.File]::WriteAllText((Join-Path $sandbox 'e2e_output.txt'), $output)
-
   Check 'the tool exits 0' ($code -eq 0) "exit code $code`n$output"
 
   $results  = Join-Path $runDir 'AerionScanner_Results'
@@ -185,5 +182,9 @@ try {
   $env:USERPROFILE  = $saved.USERPROFILE
   $env:APPDATA      = $saved.APPDATA
   $env:LOCALAPPDATA = $saved.LOCALAPPDATA
-  try { if ([IO.Directory]::Exists($sandbox)) { [IO.Directory]::Delete($sandbox, $true) } } catch {}
+  if ($env:AERION_E2E_KEEP) {
+    Write-Host "kept sandbox: $sandbox" -ForegroundColor Yellow
+  } else {
+    try { if ([IO.Directory]::Exists($sandbox)) { [IO.Directory]::Delete($sandbox, $true) } } catch {}
+  }
 }

@@ -76,7 +76,7 @@ function New-ManifestText([CollectedFile[]] $files, [string] $ver, [string] $com
 function Build-TextReport([ScanContext] $ctx, [hashtable] $results) {
     $rep = New-Object System.Collections.Generic.List[string]
     $rep.Add("AerionScanner $($ctx.Version) report - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-    $rep.Add("Computer: $($ctx.ComputerName)   User: $env:USERNAME   Administrator: $ctx.IsAdmin")
+    $rep.Add("Computer: $($ctx.ComputerName)   User: $env:USERNAME   Administrator: $($ctx.IsAdmin)")
     $rep.Add("Script SHA-256: $($ctx.ScriptHash)")
     $rep.Add("Run started: $($ctx.RunStart.ToString('yyyy-MM-dd HH:mm:ss'))   finished: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
     $flags = @()
@@ -120,12 +120,12 @@ function Build-TextReport([ScanContext] $ctx, [hashtable] $results) {
     $rep.Add("  Client config folders found:             $($results.CfgHits)")
     $rep.Add("  Run dialog / typed path hits:            $($results.RunHits)")
     $rep.Add("  Browser URL hits:                        $($results.BrowserHits)")
-    $rep.Add("  Paths that could not be read:            $($ctx.ReadErrorCount)")
+    $rep.Add("  Paths that could not be read:            $($ctx.ReadErrorCount.Count)")
     if ($ctx.Forensics) {
         $rep.Add("  Logs recovered from shadow copies:       $($results.ShadowLogsRecovered)")
         $rep.Add("  USN journal hits:                        $($results.UsnHits)")
     }
-    $rep.Add("  User profile(s) checked:                 $(($ctx.UserHomes | ForEach-Object { $_.Home }) -join ', ')")
+    $rep.Add("  User profile(s) checked:                 $(($ctx.UserHomes) -join ', ')")
     if ($results.KeywordCounts.Count -gt 0) {
         $top = ($results.KeywordCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 15 | ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ', '
         $rep.Add("  Most common matches: $top")
@@ -259,7 +259,7 @@ function Build-TextReport([ScanContext] $ctx, [hashtable] $results) {
     $rep.Add("")
 
     $rep.Add("== Paths that could not be read (access denied / locked / gone) ==")
-    if ($ctx.ReadErrorCount -eq 0) { $rep.Add('  none') } else {
+    if ($ctx.ReadErrorCount.Count -eq 0) { $rep.Add('  none') } else {
         foreach ($x in $ctx.ReadErrors) { $rep.Add($x) }
         if ($ctx.ReadErrorCount.Count -gt $ctx.ReadErrors.Count) { $rep.Add("  ... $($ctx.ReadErrorCount.Count - $ctx.ReadErrors.Count) more not shown") }
     }
@@ -318,10 +318,10 @@ function Build-JsonReport([ScanContext] $ctx, [hashtable] $results) {
             cfgHits = $results.CfgHits
             runHits = $results.RunHits
             browserHits = $results.BrowserHits
-            readErrorCount = $ctx.ReadErrorCount
+            readErrorCount = $ctx.ReadErrorCount.Count
             shadowLogsRecovered = $results.ShadowLogsRecovered
             usnHits = $results.UsnHits
-            userProfilesChecked = @($ctx.UserHomes | ForEach-Object { $_.Home })
+            userProfilesChecked = @($ctx.UserHomes)
             topMatches = if ($results.KeywordCounts.Count -gt 0) { ($results.KeywordCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 15 | ForEach-Object { @{ keyword = $_.Key; count = $_.Value } }) } else { @() }
             failedCopies = $results.Failed.Count
         }
@@ -408,7 +408,7 @@ function Write-Reports([ScanContext] $ctx, [hashtable] $results, [string] $outDi
     $zipOk = $false
     $zipPath = $null
     if (-not $noZip -and -not $whatIf) {
-        $zipPath = Join-Path $PSScriptRoot ("AerionScanner_Results_{0}_{1}.zip" -f $compName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        $zipPath = Join-Path (Split-Path -Parent $outDir) ("AerionScanner_Results_{0}_{1}.zip" -f $compName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
         $zipTmp = "$zipPath.tmp"
         try {
             $totalBytes = 0

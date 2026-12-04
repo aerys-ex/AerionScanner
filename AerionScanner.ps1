@@ -84,7 +84,7 @@ Import-Module -Name $modulePath -Force -ErrorAction Stop
 
 # Invoke the scanner
 try {
-    Invoke-AerionScanner -Quick:$Quick -Forensics:$Forensics -DeepJars:$DeepJars -NoZip:$NoZip -NoOpen:$NoOpen -MaxLogLines $MaxLogLines -SelfTest:$SelfTest -WhatIf:$WhatIf -Since $Since -CustomDetections $CustomDetections
+    Invoke-AerionScanner -Quick:$Quick -Forensics:$Forensics -DeepJars:$DeepJars -NoZip:$NoZip -NoOpen:$NoOpen -MaxLogLines $MaxLogLines -SelfTest:$SelfTest -WhatIf:$WhatIf -Since $Since -CustomDetections $CustomDetections -BaseDir $PSScriptRoot
 } catch {
     Write-Error "AerionScanner failed: $($_.Exception.Message)"
     exit 1

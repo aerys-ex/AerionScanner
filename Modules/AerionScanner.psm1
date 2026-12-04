@@ -14,6 +14,7 @@ function Invoke-AerionScanner {
         [int] $MaxLogLines = 300000,
         [switch] $SelfTest,
         [switch] $WhatIf,
+        [string] $BaseDir,
         [string] $Since,
         [string] $CustomDetections
     )
@@ -91,10 +92,12 @@ function Invoke-AerionScanner {
         exit 1
     }
 
-    $out     = Join-Path $PSScriptRoot 'AerionScanner_Results'
+    # Output belongs next to the launcher script, not inside Modules\.
+    if (-not $BaseDir) { $BaseDir = Split-Path -Parent $PSScriptRoot }
+    $out     = Join-Path $BaseDir 'AerionScanner_Results'
     $logsOut = Join-Path $out 'logs'
     $crashOut = Join-Path $out 'crash-reports'
-    $zip     = Join-Path $PSScriptRoot ("AerionScanner_Results_{0}_{1}.zip" -f $compName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $zip     = Join-Path $BaseDir ("AerionScanner_Results_{0}_{1}.zip" -f $compName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
 
     # Start from a clean output folder
     if (-not $SelfTest -and -not $WhatIf) {
@@ -174,7 +177,7 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 1. Discover Launchers & Instances
     # ======================================================================
-    try { $discovery = Discover-Launchers $ctx $userHomes $ctx.RootsAll $Quick $up } catch { Write-Host "Error in Discover-Launchers: $($_.Exception.Message)" -ForegroundColor Red; throw }
+    try { $discovery = Discover-Launchers $ctx $userHomes $ctx.RootsAll $Quick $up $BaseDir } catch { Write-Host "Error in Discover-Launchers: $($_.Exception.Message)" -ForegroundColor Red; throw }
     $roots = $discovery.Roots
     $rootsAll = $discovery.RootsAll
     $discovered = $discovery.Discovered
@@ -199,7 +202,7 @@ function Invoke-AerionScanner {
         # Add instance if not already tracked
         $found = $false
         foreach ($inst in $instanceDirs) { if ($inst -eq $parent) { $found = $true; break } }
-        if (-not $found) { $instanceDirs.Add($parent) }
+        if (-not $found) { $instanceDirs += $parent }
     }
 
     # ======================================================================
