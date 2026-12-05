@@ -1,6 +1,6 @@
 # AerionScanner
 
-A small, free, read-only Windows tool that helps chat cops and staff collect Minecraft logs during a screenshare (SS) and flag suspicious names.
+A small, free, read-only Windows tool that collects Minecraft logs during a screenshare (SS) and flags suspicious names.
 
 It does not detect cheats by itself. It gathers evidence so you can review it faster.
 
@@ -31,7 +31,7 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
   - **UserAssist** - the Explorer launch history (ROT13 paths, run counts, last run), including entries whose file no longer exists
   - **Jump lists** - recently opened file paths, which survive deleting the file
   - Instances are found from `mods\`, `versions\` or `crash-reports\` too, not only from `logs\`, so deleting the logs does not hide the rest
-- Writes everything to `report.txt` with a summary at the top plus the tool version, script SHA-256, computer name and run start/end time, so staff can tell which build produced it, and a `manifest.txt` beside it with a hash of every collected file. Results are zipped as `AerionScanner_Results_<PC>_<date>.zip` so several players' reports don't collide. If zipping fails (for example an old zip is still open), it says so and you can send the results folder instead.
+- Writes everything to `report.txt` with a summary at the top plus the tool version, script SHA-256, computer name and run start/end time, so you can tell which build produced it, and a `manifest.txt` beside it with a hash of every collected file. Results are zipped as `AerionScanner_Results_<PC>_<date>.zip` so several players' reports don't collide. If zipping fails (for example an old zip is still open), it says so and you can send the results folder instead.
 
 ### Maximum-evidence switches
 
@@ -45,12 +45,12 @@ It does not detect cheats by itself. It gathers evidence so you can review it fa
 
 1. Download the zip from Releases and extract it to a normal folder (not inside the zip).
 2. Double-click `RunSS.bat` for the normal checks (it also turns on `-DeepJars`). For Prefetch, double-click `RunSS-Admin.bat` (Windows will ask for permission) or right-click `RunSS.bat` and **Run as administrator**. For the deleted-file checks that need administrator, double-click `RunSS-Forensics.bat`. Run it from the player's own Windows account; if you elevate to a different admin account, the tool also checks the profile of the user who is logged in and the loaded `HKEY_USERS` history.
-3. When it finishes, `AerionScanner_Results_<PC>_<date>.zip` appears next to the script. Send that file to the staff member. If the tool says the zip could not be created, send the `AerionScanner_Results` folder instead.
+3. When it finishes, `AerionScanner_Results_<PC>_<date>.zip` appears next to the script. Send that file to whoever is reviewing the case. If the tool says the zip could not be created, send the `AerionScanner_Results` folder instead.
 
 Inside the results zip:
 
 - `report.txt` - findings at a glance, summary, timeline, launchers, `[LOG]`/`[CHAT]` hits, loaded mods, jars, resource packs, versions, crash reports, config names, client config folders, Recycle Bin, UserAssist, Run dialog, jump lists, browser history, Recent and Prefetch
-- `report.json` - machine-readable JSON version of the report for programmatic ingestion by staff tools/dashboards
+- `report.json` - machine-readable JSON version of the report for programmatic ingestion by other tools or dashboards
 - `manifest.txt` - SHA-256 of every collected file and of `report.txt`, plus the machine, user, OS, PowerShell version and switches used. Re-hash a file with `Get-FileHash <path> -Algorithm SHA256` and compare.
 - `logs\` - copies of the collected logs (including any recovered from the Recycle Bin or a shadow copy)
 - `crash-reports\` - copies of the newest crash reports from each instance
@@ -110,7 +110,7 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - **Client config folders** are matched by exact name in AppData and the user folder. `.vape` or `.meteor` there is a strong lead, because those folders have no logs or mods that another section could find.
 - **Browser history** shows URLs that match a cheat site or a download. A cleared history shows nothing; see Limits.
 - **Paths that could not be read** is not noise. "no mods folders found" means the folder was missing; a path listed here means the tool was not allowed to look (access denied, locked, or another user's Recycle Bin without administrator). Treat it as unknown, not clean. Long lists and large logs are capped, and every capped list says how many entries it did not show.
-- The report header identifies the run: computer name, user, tool version, script SHA-256, start/end time and flags. Staff can compare the hash with the release to confirm the script was not modified.
+- The report header identifies the run: computer name, user, tool version, script SHA-256, start/end time and flags. Compare the hash with the release to confirm the script was not modified.
 - **Shadow copies / USN journal** only appear with `-Forensics`. Shadow copies can give you the actual deleted `latest.log`; the USN journal gives file names and whether they were created, deleted or renamed, but not full paths or file contents.
 - A clean report does not mean a clean player. Missing or freshly deleted logs are a red flag on their own.
 - `report.txt` contains full file paths with your Windows username. Remove personal paths before posting it publicly.
@@ -142,7 +142,7 @@ If the tool is started as an administrator that is not the logged-in user, the l
 - `manifest.txt` contains the same paths the report already shows, plus their hashes. It is written locally and never uploaded.
 - `-DeepJars` additionally opens jars (metadata, class entry names, `MANIFEST.MF`) and resource-pack zips (a small set of block textures, to measure transparency). It does not copy jar or pack contents into the results. Run the `.ps1` without `-DeepJars` if you want names-only collection.
 - `-Forensics` additionally reads shadow copies and the USN journal. Both are read-only.
-- Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to staff you trust, and never post real logs publicly.
+- Logs can contain usernames, IPs and file paths. `report.txt` contains full paths too. Only send the results zip to people you trust, and never post real logs publicly.
 - Read `AerionScanner.ps1` before running it. It is plain PowerShell.
 
 ## Good SS practice
