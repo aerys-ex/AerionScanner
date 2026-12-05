@@ -1,5 +1,5 @@
 @{
-    ModuleVersion = '1.7.3'
+    ModuleVersion = '1.7.4'
     RootModule = 'Reporting.psm1'
     FunctionsToExport = @(
         'Get-RollupLines'

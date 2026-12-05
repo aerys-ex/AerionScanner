@@ -223,11 +223,14 @@ function Invoke-SelfTest {
                 [IO.File]::SetLastWriteTime($f.FullName, $f.LastWriteTime.AddDays(-30))
             }
             $sel = Collect-Logs $ctx @((Join-Path $tmp 'instA'), (Join-Path $tmp 'instB')) 10 $logOut $null
-            $instA = @($sel.Copied | Where-Object { $_.Source -like ((Join-Path $tmp 'instA') + '\*') })
-            $instB = @($sel.Copied | Where-Object { $_.Source -like ((Join-Path $tmp 'instB') + '\*') })
-            Assert-True 'log selection is per logs folder (both instances kept)' (($instA.Count -gt 0) -and ($instB.Count -gt 0))
-            Assert-True 'older instance gets its full recent set' ($instB.Count -eq 10)
-            Assert-True 'newer instance still gets its full recent set' ($instA.Count -eq 10)
+            # Match the copied file names, not the source path: Get-ChildItem can expand
+            # a temp path that contains an 8.3 short name (e.g. RUNNER~1 on CI), so the
+            # prefix comparison would silently match nothing there.
+            $instA = @($sel.Copied | Where-Object { $_.Name -like '*-instA-*' })
+            $instB = @($sel.Copied | Where-Object { $_.Name -like '*-instB-*' })
+            Assert-True 'log selection is per logs folder (both instances kept)' (($instA.Count -gt 0) -and ($instB.Count -gt 0)) "A=$($instA.Count) B=$($instB.Count) all=$(@($sel.Copied).Count)"
+            Assert-True 'older instance gets its full recent set' ($instB.Count -eq 10) "B=$($instB.Count)"
+            Assert-True 'newer instance still gets its full recent set' ($instA.Count -eq 10) "A=$($instA.Count)"
             Assert-True 'older instance keeps latest.log' (@($instB | Where-Object { $_.Name -like '*latest.log' }).Count -eq 1)
 
             # gzip logs go through a different reader than plain logs
