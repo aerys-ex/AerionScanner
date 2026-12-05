@@ -203,6 +203,33 @@ function Invoke-SelfTest {
             $acc += (Find-NamedDirs $tmp @('instances') 4 'self-test walk' $readErrors $readErrorCountHolder $readErrSeen)
             Assert-True 'folder walk appends each hit as an element' ($acc.Count -eq 2)
 
+            # log selection is per logs folder: one busy instance must not starve another
+            $logOut = Join-Path $tmp 'log_out'
+            New-Item -ItemType Directory -Force -Path $logOut | Out-Null
+            $base = [DateTime]'2026-05-01 12:00:00'
+            foreach ($inst in @('instA', 'instB')) {
+                $ld = Join-Path $tmp "$inst\logs"
+                New-Item -ItemType Directory -Force -Path $ld | Out-Null
+                [IO.File]::WriteAllText((Join-Path $ld 'latest.log'), 'latest')
+                [IO.File]::SetLastWriteTime((Join-Path $ld 'latest.log'), $base)
+                for ($n = 1; $n -le 10; $n++) {
+                    $fn = Join-Path $ld "2026-04-30-$n.log.gz"
+                    [IO.File]::WriteAllText($fn, 'old')
+                    [IO.File]::SetLastWriteTime($fn, $base.AddDays(-$n))
+                }
+            }
+            # instB is a month older, so a global top-10 would only ever pick instA
+            foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $tmp 'instB\logs') -File)) {
+                [IO.File]::SetLastWriteTime($f.FullName, $f.LastWriteTime.AddDays(-30))
+            }
+            $sel = Collect-Logs $ctx @((Join-Path $tmp 'instA'), (Join-Path $tmp 'instB')) 10 $logOut $null
+            $instA = @($sel.Copied | Where-Object { $_.Source -like ((Join-Path $tmp 'instA') + '\*') })
+            $instB = @($sel.Copied | Where-Object { $_.Source -like ((Join-Path $tmp 'instB') + '\*') })
+            Assert-True 'log selection is per logs folder (both instances kept)' (($instA.Count -gt 0) -and ($instB.Count -gt 0))
+            Assert-True 'older instance gets its full recent set' ($instB.Count -eq 10)
+            Assert-True 'newer instance still gets its full recent set' ($instA.Count -eq 10)
+            Assert-True 'older instance keeps latest.log' (@($instB | Where-Object { $_.Name -like '*latest.log' }).Count -eq 1)
+
             # gzip logs go through a different reader than plain logs
             $gzp = Join-Path $tmp 'x.log.gz'
             $gms = New-Object IO.MemoryStream

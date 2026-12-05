@@ -188,9 +188,18 @@ function Collect-Logs([ScanContext] $ctx, [string[]] $roots, [int] $recentCount,
 
     Add-ReadErrors $logFileErrs 'logs listing' $ctx.ReadErrors $ctx.ReadErrorCount $ctx.ReadErrSeen
 
-    $recent = $logs | Sort-Object LastWriteTime -Descending | Select-Object -First $recentCount
-    $latest = $logs | Where-Object { $_.Name -eq 'latest.log' }
-    $picked = @(@($recent) + @($latest) | Sort-Object FullName -Unique)
+    # Pick the newest logs *inside each logs folder*. A single global top-N lets
+    # one instance (or a launcher's own logs) crowd out another instance
+    # completely, leaving that instance with only latest.log.
+    $picked = @()
+    foreach ($g in @($logs | Group-Object -Property DirectoryName)) {
+        $items  = @($g.Group)
+        $recent = @($items | Sort-Object LastWriteTime -Descending | Select-Object -First $recentCount)
+        $latest = @($items | Where-Object { $_.Name -eq 'latest.log' })
+        $picked += @(@($recent) + @($latest) | Sort-Object FullName -Unique)
+    }
+    $picked = @($picked | Sort-Object FullName -Unique)
+    Write-Host "Collecting $($picked.Count) log file(s) from $(@($logDirs).Count) logs folder(s)..."
 
     $copied = @()
     $failed = @()

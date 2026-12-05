@@ -24,7 +24,7 @@ function Invoke-AerionScanner {
     $ErrorActionPreference = 'SilentlyContinue'
     $ProgressPreference    = 'SilentlyContinue'
 
-    $version    = 'v1.7.3'
+    $version    = 'v1.7.4'
     $runStart   = Get-Date
     $compName   = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { 'unknown-pc' }
     $scriptHash = 'unavailable'
@@ -197,7 +197,6 @@ function Invoke-AerionScanner {
     # ======================================================================
     # 2. Collect Logs
     # ======================================================================
-    Write-Host 'Collecting logs...'
     $logResult = Collect-Logs $ctx $roots $recentCount $logsOut $otherHome
     $copied = $logResult.Copied
     $failed = $logResult.Failed

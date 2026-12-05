@@ -53,7 +53,7 @@
     powershell -ExecutionPolicy Bypass -File AerionScanner.ps1 -CustomDetections .\my-detections.json
 
 .NOTES
-    Version: 1.7.3
+    Version: 1.7.4
     Author: Agio12 (ae.rys) and Nice_EX (nice_ex.)
     License: AGPL-3.0
 #>
